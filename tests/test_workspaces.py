@@ -284,7 +284,9 @@ async def test_hook_scripts(shell):
             s.write_input((line + "\n").encode())
         await asyncio.sleep(0.25)
         matches = re.findall(rb"777;rcli;(\d+);([a-zA-Z0-9+/=]+)\007", s.buffer.get_raw_bytes())
-        assert (b"1", b"false") in [(k, base64.b64decode(v)) for k, v in matches]
+        assert (b"1", b"false") in [(k, base64.b64decode(v)) for k, v in matches], (
+            s.buffer.get_raw_bytes()[-900:]
+        )
     finally:
         s.close()
 

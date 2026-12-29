@@ -1,16 +1,21 @@
-# Source manually inside a Bash workspace with --hooks enabled.
-# Uses history only if the history index changed. Does not inspect raw input.
-_rcli_last=$HISTCMD
+# Source manually in a Bash workspace with --hooks enabled.
+# Compare history entry numbers so ignored commands never reuse an earlier record.
+_rcli_last=
 _rcli_prompt() {
-    local rc=$? cmd
-    if [[ $HISTCMD != "$_rcli_last" ]]; then
-        _rcli_last=$HISTCMD
-        cmd=$(HISTTIMEFORMAT= builtin history 1) || return 0
-        [[ $cmd =~ ^[[:space:]]*[0-9]+[[:space:]]{2}(.*)$ ]] || return 0
-        cmd=${BASH_REMATCH[1]}
-        [[ -n $cmd && $cmd != *'__REMOTE_CLI_'* && $cmd != ' '* ]] || return 0
-        printf '\033]777;rcli;%d;%s\007' "$rc" "$(printf '%s' "$cmd" | base64 | tr -d '\n')"
-    fi
+    local rc=$? entry cmd number
+    local pattern='^[[:space:]]*([0-9]+)[[:space:]][[:space:]](.*)$'
+    entry=$(HISTTIMEFORMAT= builtin history 1) || return 0
+    [[ $entry =~ $pattern ]] || return 0
+    number=${BASH_REMATCH[1]}
+    cmd=${BASH_REMATCH[2]}
+    [[ $number != "$_rcli_last" ]] || return 0
+    _rcli_last=$number
+    [[ -n $cmd && $cmd != *'__REMOTE_CLI_'* && $cmd != ' '* ]] || return 0
+    printf '\033]777;rcli;%d;%s\007' "$rc" "$(printf '%s' "$cmd" | base64 | tr -d '\n')"
     return 0
 }
-PROMPT_COMMAND=(_rcli_prompt "${PROMPT_COMMAND[@]}")
+if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+    PROMPT_COMMAND=(_rcli_prompt "${PROMPT_COMMAND[@]}")
+else
+    PROMPT_COMMAND="_rcli_prompt${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+fi
