@@ -89,6 +89,35 @@ LogLevel VERBOSE
             )
             result = json.loads(cli("jobs", "wait", job["id"], "--json"))
             assert result["stdout"] == "remote\n" and result["stderr"] == "warning\n"
+            messages = [
+                {
+                    "jsonrpc": "2.0",
+                    "method": "initialize",
+                    "id": 1,
+                    "params": {"protocolVersion": "2025-06-18"},
+                },
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 2,
+                    "params": {
+                        "name": "run",
+                        "arguments": {"target": "test", "command": "echo from-mcp"},
+                    },
+                },
+            ]
+            mcp = subprocess.run(
+                ["remote-cli", "mcp"],
+                input="".join(json.dumps(m) + "\n" for m in messages),
+                capture_output=True,
+                text=True,
+                check=True,
+                env=env,
+                timeout=15,
+            )
+            answer = json.loads(mcp.stdout.splitlines()[-1])["result"]
+            assert json.loads(answer["content"][0]["text"])["stdout"] == "from-mcp\n"
             (root / "a").write_text("payload")
             cli("cp", str(root / "a"), f"test:{root}/b")
             cli("cp", f"test:{root}/b", str(root / "c"))

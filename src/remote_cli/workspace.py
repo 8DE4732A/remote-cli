@@ -172,6 +172,7 @@ class Workspace(Registry):
             if agent:
                 self.permit(j["host"], op == "cancel")
             if op == "cancel" and not t.done():
+                self.record(j["host"], "cancel", "requested", actor, ref=j["id"])
                 t.cancel()
             if op != "job":
                 await asyncio.shield(t)
@@ -191,13 +192,16 @@ class Workspace(Registry):
             return self.audit(d)
         if op in ("add", "edit", "enable", "disable", "connect", "disconnect", "remove"):
             async with self.lock:
+                policy_only = op == "edit" and all(
+                    d.get(k) is None for k in ("ssh", "private", "hooks", "tmux", "enabled")
+                )
                 if (
-                    op in ("remove", "edit", "disconnect", "disable", "connect", "enable")
+                    not policy_only
+                    and op != "add"
                     and any(
                         k.startswith(h + "/") and (s.owner or s.active_watcher)
                         for k, s in self.manager.sessions.items()
                     )
-                    and not d.get("force")
                 ):
                     raise RuntimeError("Active controller or exec, release first")
                 result = await self.change(op, d["target"], d)
@@ -214,7 +218,10 @@ class Workspace(Registry):
             ):
                 raise ValueError("Supply a command and timeout up to 86400 seconds")
         if op == "run":
+            if name and name != "main":
+                raise ValueError("Use a host alias for run")
             if self.state.get(h) != "online":
+                self.record(h, "run", "rejected", actor, d["command"], uuid.uuid4().hex)
                 raise RuntimeError("Host offline")
             if len(self.jobs) >= 64:
                 finished = next((k for k, (_, t) in self.jobs.items() if t.done()), None)
@@ -242,12 +249,21 @@ class Workspace(Registry):
             await asyncio.sleep(0)
             if not d.get("background"):
                 await asyncio.shield(task)
+            if agent:
+                if ref not in self.jobs:
+                    raise ValueError("Expired job")
+                self.permit(h)
             return j
         s = self.manager.get_session(sid)
         if not s:
+            if op == "exec":
+                self.record(sid, "exec", "rejected", actor, d["command"], uuid.uuid4().hex)
             raise ValueError("Session unavailable")
         if op == "exec":
-            return await self.execute(s, d["command"], d.get("timeout", 30), actor)
+            result = await self.execute(s, d["command"], d.get("timeout", 30), actor)
+            if agent:
+                self.permit(h)
+            return result
         if op == "snapshot":
             return dict(snapshot=s.screen.snapshot())
         if op == "logs":

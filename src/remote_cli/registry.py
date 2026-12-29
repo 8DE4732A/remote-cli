@@ -127,6 +127,8 @@ class Registry:
         return [dict(r) for r in self.db.execute(sql + " order by id desc limit 200", args)]
 
     def describe(self, h):
+        if h not in self.hosts:
+            raise ValueError("Unknown host")
         return dict(host=h, state=self.state[h], **self.hosts[h])
 
     def schedule(self, h):
@@ -170,6 +172,8 @@ class Registry:
         restart = op != "edit" or any(
             old.get(k) != profile[k] for k in ("ssh", "private", "enabled", "hooks", "tmux")
         )
+        if restart and any(j["host"] == h and not t.done() for j, t in self.jobs.values()):
+            raise RuntimeError("Job active. Wait or cancel it explicitly first")
         if restart:
             self.pending.pop(h, None)
             self.state[h] = "offline"

@@ -132,6 +132,16 @@ class Dashboard(App):
             )
         rail.append("\nF5  Audit\nF6  Jobs\n↑↓  Switch\nPgUp/Dn  Scroll", "dim")
         self.query_one("#list", Static).update(rail)
+        if self.target in self.targets:
+            index = self.targets.index(self.target)
+            row = (
+                len(hosts) + 3 + index
+                if index < len(sessions)
+                else 1 + next((i for i, h in enumerate(hosts) if h["host"] == self.target), 0)
+            )
+            sidebar = self.query_one("#rail")
+            if row < sidebar.scroll_y or row >= sidebar.scroll_y + sidebar.content_size.height:
+                sidebar.scroll_to(y=max(0, row - 3), animate=False)
         pane = self.query_one("#pane")
         line = self.query_one("#line", Static)
         display = self.query_one("#display", Static)
