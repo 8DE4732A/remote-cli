@@ -3,7 +3,7 @@
 import getpass
 import json
 import os
-import shutil
+import pty
 import socket
 import subprocess
 import tempfile
@@ -48,7 +48,7 @@ LogLevel VERBOSE
   UserKnownHostsFile {root}/known
 """)
         (root / "ssh").write_text(
-            f'#!/bin/sh\nif [ "$1" = "-MN" ]; then exec /usr/bin/ssh -F {root}/config "$@"; fi\nexec /usr/bin/ssh "$@"\n'
+            f'#!/bin/sh\nif [ "$1" = "-MN" ] || [ "$1" = "-MNf" ]; then exec /usr/bin/ssh -F {root}/config "$@"; fi\nexec /usr/bin/ssh "$@"\n'
         )
         (root / "ssh").chmod(0o700)
         env = dict(
@@ -96,8 +96,25 @@ LogLevel VERBOSE
             assert log.read_text().count("Accepted publickey") == 1
             cli("daemon", "stop")
             wait()
-            assert "test/logs" in cli("ls")
-            if shutil.which("tmux"):
+            assert "test/logs" in cli("ls", "--json")
+            cli("host", "disconnect", "test")
+            master, slave = pty.openpty()
+            try:
+                human = subprocess.run(
+                    ["remote-cli", "host", "login", "test"],
+                    env=env,
+                    stdin=slave,
+                    stderr=slave,
+                    stdout=subprocess.PIPE,
+                    timeout=10,
+                )
+                assert human.returncode == 0
+            finally:
+                os.close(master)
+                os.close(slave)
+            wait()
+            assert cli("run", "test", "echo login").strip() == "login"
+            if os.getenv("RCLI_TMUX") == "1":
                 cli("host", "edit", "test", "--tmux")
                 wait()
                 time.sleep(0.6)

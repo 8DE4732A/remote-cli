@@ -70,7 +70,7 @@ class Workspace(Registry):
                 s.session_id, "exec", status, actor, cmd, ref, code, time.monotonic() - start
             )
 
-    async def run_job(self, j, cmd, timeout, actor):
+    async def run_job(self, j, cmd, timeout, actor, endpoint, target):
         h = j["host"]
         proc = None
         start = time.monotonic()
@@ -86,9 +86,9 @@ class Workspace(Registry):
             async with asyncio.timeout(timeout):
                 proc = await asyncio.create_subprocess_exec(
                     "ssh",
-                    *channel(get_cm_socket_path(self.socket_key(h))),
+                    *channel(get_cm_socket_path(endpoint)),
                     "-T",
-                    self.hosts[h]["ssh"],
+                    target,
                     cmd,
                     stdin=-3,
                     stdout=-1,
@@ -219,8 +219,13 @@ class Workspace(Registry):
                 exit_code=None,
                 truncated=False,
             )
-            task = asyncio.create_task(self.run_job(j, cmd, d.get("timeout", 30), actor))
+            task = asyncio.create_task(
+                self.run_job(
+                    j, cmd, d.get("timeout", 30), actor, self.socket_key(h), self.hosts[h]["ssh"]
+                )
+            )
             self.jobs[ref] = (j, task)
+            await asyncio.sleep(0)
             if not d.get("background"):
                 await asyncio.shield(task)
             return j
@@ -236,6 +241,8 @@ class Workspace(Registry):
                 raise ValueError("History disabled")
             return events(s, d)
         if op == "transfer":
+            if s.status != "active":
+                raise ValueError("Session inactive")
             self.record(sid, "transfer", "requested", actor)
             if s.command[0] == "ssh":
                 key = self.socket_key(h) if "/" in sid else sid
@@ -260,6 +267,8 @@ class Workspace(Registry):
         if len(s.observers) >= 64 and key not in s.observers:
             raise RuntimeError("Observer limit")
         s.observers[key] = time.monotonic()
+        if op == "take" and s.status != "active":
+            raise ValueError("Session inactive")
         if op == "take":
             self.claim(s, key, actor)
         if op == "release" and s.owner == key:

@@ -208,6 +208,7 @@ def login(host: str):
         key = info["key"]
         args = master(key, info["ssh"])
         args[1] = "-MNf"
+        args[args.index("ForkAfterAuthentication=no")] = "ForkAfterAuthentication=yes"
         args[args.index("BatchMode=yes")] = "BatchMode=no"
         args[args.index("StrictHostKeyChecking=yes")] = "StrictHostKeyChecking=ask"
         if subprocess.run(args).returncode:

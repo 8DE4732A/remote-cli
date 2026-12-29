@@ -215,3 +215,55 @@ def test_stdio():
             )
         finally:
             cli("daemon", "stop")
+
+
+async def test_ssh_profile_hooks_and_privacy(monkeypatch, tmp_path):
+    from remote_cli.session import Session
+
+    monkeypatch.setenv("REMOTE_CLI_DIR", str(tmp_path))
+    monkeypatch.setattr(Session, "start", lambda self: None)
+    w = Workspace(SessionManager(), ":memory:")
+    await w.dispatch(dict(op="add", target="pi", ssh="pi", enabled=False, hooks=True))
+    w.state["pi"] = "online"
+    w.spawn("pi", "main")
+    s = w.manager.get_session("pi/main")
+    assert s.unknown
+    data = b"\033]777;rcli;4;" + base64.b64encode(b"echo hello") + b"\007"
+    s._handle_output_data(data[:7])
+    s._handle_output_data(data[7:])
+    assert w.audit(dict(actor="shell", search="hello"))[0]["exit_code"] == 4
+    w.hosts["pi"].update(private=True, tmux=True)
+    w.spawn("pi", "logs")
+    s = w.manager.get_session("pi/logs")
+    assert s.unknown and s.command[-1].startswith("exec tmux new-session -A")
+    s._handle_output_data(b"private")
+    assert not s.events and not s.buffer.get_lines()
+    with pytest.raises(ValueError):
+        await w.dispatch(dict(op="logs", target="pi/logs"))
+
+
+def test_transfer_mux_only(tmp_path, monkeypatch):
+    from remote_cli.transfer import TransferManager
+
+    monkeypatch.setenv("REMOTE_CLI_DIR", str(tmp_path))
+
+    class Client:
+        def work(self, *args, **kw):
+            return dict(key="cm_123", target="fixture")
+
+    cmds = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: cmds.append(cmd))
+    local = tmp_path / "file"
+    local.write_text("payload")
+    m = TransferManager(Client())
+    m.upload("test", local, "/remote/file with space")
+    assert cmds[0][0] == "scp" and "ProxyCommand=/usr/bin/false" in cmds[0]
+    assert (
+        "StrictHostKeyChecking=yes" in cmds[0] and cmds[0][-1] == "fixture:/remote/file with space"
+    )
+    with pytest.raises(ValueError):
+        m.upload("test", local, "/remote/$(command)")
+    link = tmp_path / "symlink"
+    link.symlink_to(local)
+    with pytest.raises(ValueError):
+        m.upload("test", link, "/remote/file")

@@ -27,6 +27,9 @@ class ExecWatcher:
         self.future: asyncio.Future[ExecResult] = asyncio.get_event_loop().create_future()
         self.buffer = ""
         self.truncated = False
+        import codecs
+
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.start_seen = False
         self.start_time = asyncio.get_event_loop().time()
 
@@ -161,13 +164,12 @@ class Session:
         self.seq += 1
         if not self.private:
             self.events.append((self.seq, time.time(), data))
-        if not self.private:
             self.buffer.append(data)
         if self.hook:
             self.hook(data)
 
         if self.active_watcher:
-            text = data.decode("utf-8", errors="replace")
+            text = self.active_watcher.decoder.decode(data)
             self.active_watcher.feed(text)
 
         dead_writers = set()

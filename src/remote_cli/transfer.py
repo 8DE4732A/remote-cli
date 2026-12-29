@@ -17,6 +17,7 @@ def create_tar_gz_bytes(local_path: Path) -> tuple[bytes, bool]:
     Creates a tar.gz archive in memory from a local file or directory.
     Returns (tar_gz_bytes, is_directory).
     """
+    reject_links(local_path)
     local_path = local_path.resolve()
     if not local_path.exists():
         raise FileNotFoundError(f"Local path does not exist: {local_path}")
@@ -29,6 +30,7 @@ def create_tar_gz_bytes(local_path: Path) -> tuple[bytes, bool]:
             for root, _, files in os.walk(local_path):
                 for f in files:
                     full_p = Path(root) / f
+                    reject_links(full_p)
                     rel_p = full_p.relative_to(local_path)
                     tar.add(str(full_p), arcname=str(rel_p))
         else:
@@ -61,7 +63,17 @@ def extract_tar_gz_bytes(
 
 
 def reject_links(path):
+    import sys
+
     for item in (path, *path.parents):
+        if (
+            sys.platform == "darwin"
+            and item != path
+            and item in (Path("/tmp"), Path("/var"))
+            and item.lstat().st_uid == 0
+            and item.resolve() == Path("/private") / item.name
+        ):
+            continue
         if item.is_symlink():
             raise ValueError("Symlinks unsupported")
 
@@ -91,6 +103,7 @@ class TransferManager:
         if (
             not remote
             or ".." in Path(remote).parts
+            or not Path(remote).name
             or not re.fullmatch(r"[\w./ +@-]+", remote)
             or remote.startswith("-")
         ):

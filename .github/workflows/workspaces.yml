@@ -25,7 +25,7 @@ jobs:
       - run: uv run ruff check src tests
       - run: REMOTE_CLI_DIR=$(mktemp -d /tmp/rc.XXXXXX) uv run pytest -q
       - if: runner.os == 'Linux'
-        run: RCLI_LOOPBACK=1 uv run pytest -q tests/test_loopback.py
+        run: RCLI_LOOPBACK=1 RCLI_TMUX=1 uv run pytest -q tests/test_loopback.py
       - run: uv build
       - run: |
           uv venv /tmp/accept

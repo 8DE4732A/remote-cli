@@ -59,6 +59,10 @@ def master(h, target):
         "-o",
         "ClearAllForwardings=yes",
         "-o",
+        "PermitLocalCommand=no",
+        "-o",
+        "ForkAfterAuthentication=no",
+        "-o",
         "RemoteCommand=none",
         target,
     ]
@@ -70,7 +74,7 @@ def redact(cmd):
         cmd,
     ):
         return "[hidden]"
-    return cmd[:1024]
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", cmd[:1024])
 
 
 class Registry:
@@ -88,6 +92,7 @@ class Registry:
         self.state = {}
         self.tasks = {}
         self.interactive = {}
+        self.endpoints = {}
         self.pending = {}
         self.jobs = {}
         for h in self.hosts:
@@ -133,6 +138,8 @@ class Registry:
 
     async def change(self, op, h, d):
         alias(h)
+        if op == "add" and len(self.hosts) >= 64:
+            raise ValueError("Host limit reached")
         if (op == "add") == (h in self.hosts):
             raise ValueError("Host already exists" if op == "add" else "Unknown host")
         old = self.hosts.get(
@@ -153,6 +160,8 @@ class Registry:
             r"(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,200}", profile.get("ssh", "")
         ) or profile["access"] not in ("deny", "read", "allow"):
             raise ValueError("Expected SSH config name or user@host and access deny/read/allow")
+        if op in ("connect", "enable") and self.state.get(h) in ("online", "connecting"):
+            return self.describe(h)
         if op in ("disable", "disconnect", "enable", "connect"):
             profile["enabled"] = op in ("enable", "connect")
         if old.get("ssh") != profile["ssh"] and op == "edit":
@@ -193,7 +202,7 @@ class Registry:
         self.record(h, "connection", state)
 
     def socket_key(self, h):
-        return self.interactive.get(h, h)
+        return self.interactive.get(h, self.endpoints.get(h, h))
 
     async def login(self, h, key=None):
         if h not in self.hosts or self.hosts[h]["enabled"]:
@@ -212,6 +221,7 @@ class Registry:
         self.interactive[h] = key
         self.tasks[h] = asyncio.create_task(self.monitor(h, key))
         self.transition(h, "online")
+        await asyncio.sleep(0)
         return self.describe(h)
 
     async def monitor(self, h, key):
@@ -244,8 +254,10 @@ class Registry:
 
     async def supervise(self, h):
         delay = 1
-        path = get_cm_socket_path(h)
         while True:
+            key = "cm_" + uuid.uuid4().hex[:16]
+            self.endpoints[h] = key
+            path = get_cm_socket_path(key)
             proc = None
             try:
                 self.transition(h, "connecting")
@@ -255,7 +267,7 @@ class Registry:
                         raise RuntimeError("existing master")
                     path.unlink(missing_ok=True)
                 proc = await asyncio.create_subprocess_exec(
-                    *master(h, self.hosts[h]["ssh"]), stdin=-3, stdout=-3, stderr=-1
+                    *master(key, self.hosts[h]["ssh"]), stdin=-3, stdout=-3, stderr=-1
                 )
                 for _ in range(300):
                     if proc.returncode is not None:
@@ -302,7 +314,7 @@ class Registry:
     async def check(self, h, key=None):
         p = await asyncio.create_subprocess_exec(
             "ssh",
-            *channel(get_cm_socket_path(key or h)),
+            *channel(get_cm_socket_path(key or self.socket_key(h))),
             "-O",
             "check",
             self.hosts[h]["ssh"],
@@ -319,6 +331,8 @@ class Registry:
     def spawn(self, h, name):
         alias(name)
         p = self.hosts[h]
+        if len(p["names"]) >= 16 and name not in p["names"]:
+            raise ValueError("Session limit reached")
         sid = h + "/" + name
         if self.state[h] != "online":
             raise RuntimeError("Host is not online")
@@ -355,7 +369,15 @@ class Registry:
                     except ValueError:
                         continue
                     if "__REMOTE_CLI_" not in cmd:
-                        self.record(sid, "hook", "completed", "shell", cmd, code=int(m[1]))
+                        self.record(
+                            sid,
+                            "hook",
+                            "failed" if int(m[1]) else "completed",
+                            "shell",
+                            cmd,
+                            ref=uuid.uuid4().hex,
+                            code=int(m[1]),
+                        )
 
         s.hook = parse
         s.start()
