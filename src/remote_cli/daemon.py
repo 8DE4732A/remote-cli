@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from .protocol import ActionType, Request, Response
@@ -87,7 +88,10 @@ class DaemonServer:
             return
 
         # Send OK acknowledgment
-        resp = Response(success=True, message="ATTACH_STREAM_START")
+        resize_key = uuid.uuid4().hex
+        resp = Response(
+            success=True, message="ATTACH_STREAM_START", data={"resize_key": resize_key}
+        )
         writer.write((resp.model_dump_json() + "\n").encode("utf-8"))
         await writer.drain()
 
@@ -98,6 +102,7 @@ class DaemonServer:
         # Attach writer to session
         writer.write(session.screen.snapshot().replace("\n", "\r\n").encode())
         session.attach_client(writer)
+        session.resize_keys[writer] = resize_key
         try:
             while True:
                 data = await reader.read(4096)
@@ -115,6 +120,7 @@ class DaemonServer:
         except Exception as e:
             logger.debug(f"Attach stream read exception: {e}")
         finally:
+            session.resize_keys.pop(writer, None)
             session.detach_client(writer)
             if session.owner == writer:
                 self.work.release(session, "attach")
@@ -160,7 +166,9 @@ class DaemonServer:
 
         elif req.action == ActionType.CLOSE_SESSION:
             s = self.session_manager.get_session(req.session_id)
-            if s and (s.owner or s.active_watcher):
+            if not s:
+                return Response(success=False, error="Session not found")
+            if s.owner or s.active_watcher:
                 raise RuntimeError("Busy or controlled")
             h, _, name = req.session_id.partition("/")
             if h in self.work.hosts and name in self.work.hosts[h]["names"]:
@@ -223,7 +231,17 @@ class DaemonServer:
             session = self.session_manager.get_session(req.session_id or "")
             if not session:
                 return Response(success=False, error="Session not found")
-            if not session.owner and not session.active_watcher and req.rows and req.cols:
+            key = req.extra.get("resize_key")
+            mine = key and key == session.resize_keys.get(session.owner)
+            if (
+                session.active_watcher
+                or (session.owner and not mine)
+                or (key and key not in session.resize_keys.values())
+            ):
+                return Response(
+                    success=False, error="Resize refused for busy or controlled session"
+                )
+            if req.rows and req.cols:
                 session.resize(req.rows, req.cols)
             return Response(success=True, message="Resized")
 

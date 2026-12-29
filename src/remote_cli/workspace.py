@@ -37,6 +37,9 @@ class Workspace(Registry):
         self.record(s.session_id, "control", "released", actor)
 
     def claim(self, s, key, actor):
+        host, sep, _ = s.session_id.partition("/")
+        if sep and not s.ready and not self.hosts.get(host, {}).get("tmux"):
+            raise RuntimeError("Waiting for verified shell startup")
         if s.active_watcher or (s.owner and s.owner != key):
             raise RuntimeError("Session busy or controlled")
         if not s.owner:
@@ -183,7 +186,7 @@ class Workspace(Registry):
             j, t = self.jobs[d["id"]]
             if agent:
                 self.permit(j["host"], op == "cancel")
-            if op == "cancel" and not t.done():
+            if op == "cancel" and not t.done() and not t.cancelling():
                 self.record(j["host"], "cancel", "requested", actor, ref=j["id"])
                 t.cancel()
             if op != "job":

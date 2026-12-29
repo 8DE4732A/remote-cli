@@ -162,9 +162,10 @@ class Client:
             raise RuntimeError(resp.error or resp.message)
         return resp.data.get("lines", [])
 
-    def resize(self, session_id: str, rows: int, cols: int) -> bool:
+    def resize(self, session_id: str, rows: int, cols: int, resize_key: str | None = None) -> bool:
         req = Request(
             action=ActionType.RESIZE,
+            extra={"resize_key": resize_key},
             session_id=session_id,
             rows=rows,
             cols=cols,

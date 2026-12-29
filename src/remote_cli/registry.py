@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 import sqlite3
 import time
@@ -70,7 +71,7 @@ def master(h, target):
 
 def redact(cmd):
     if re.search(
-        r"(?i)token|pass(word|wd)?|secret|authorization|credential|key|://[^ ]+@|cookie|bearer|gh[pousr]_|sk-|--?p\b|^ ",
+        r"(?i)token|pass(word|wd)?|secret|authorization|credential|key|://[^ ]+@|cookie|bearer|gh[pousr]_|github_pat_|sk-|--?p\b|--user(?:=|\s)|(?:^|\s)-u\s*\S+:\S+|(?:^|\s)-p\S+|^ ",
         cmd,
     ):
         return "[hidden]"
@@ -216,7 +217,10 @@ class Registry:
             self.pending[h] = key
             self.record(h, "auth", "started", "human", ref=key)
             return {"key": key, "ssh": self.hosts[h]["ssh"]}
-        if self.pending.pop(h, None) != key or not await self.check(h, key):
+        if self.pending.get(h) != key:
+            raise ValueError("Stale interactive login")
+        self.pending.pop(h)
+        if not await self.check(h, key):
             self.record(h, "auth", "failed", "human", ref=key)
             raise ValueError("Could not verify interactive SSH connection")
         self.record(h, "auth", "completed", "human", ref=key)
@@ -234,6 +238,9 @@ class Registry:
                 self.spawn(h, name)
             while await self.check(h, key):
                 await asyncio.sleep(3)
+        except OSError:
+            # Lost mux or local transport failure. Resume supervised batch retries.
+            pass
         finally:
             self.interactive.pop(h, None)
             self.transition(h, "offline")
@@ -271,7 +278,11 @@ class Registry:
                         raise RuntimeError("existing master")
                     path.unlink(missing_ok=True)
                 proc = await asyncio.create_subprocess_exec(
-                    *master(key, self.hosts[h]["ssh"]), stdin=-3, stdout=-3, stderr=-1
+                    *master(key, self.hosts[h]["ssh"]),
+                    stdin=-3,
+                    stdout=-3,
+                    stderr=-1,
+                    env={**os.environ, "SSH_ASKPASS_REQUIRE": "never"},
                 )
                 for _ in range(300):
                     if proc.returncode is not None:
@@ -328,9 +339,15 @@ class Registry:
         )
         try:
             return await asyncio.wait_for(p.wait(), 2) == 0
+        except TimeoutError:
+            return False
         finally:
             if p.returncode is None:
-                p.kill()
+                try:
+                    p.kill()
+                except ProcessLookupError:
+                    pass
+                await p.wait()
 
     def spawn(self, h, name):
         alias(name)

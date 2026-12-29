@@ -42,7 +42,11 @@ def get_log_path() -> Path:
 def get_cm_dir() -> Path:
     """Returns the ControlMaster sockets directory."""
     cm_dir = get_base_dir() / "cm"
-    cm_dir.mkdir(parents=True, exist_ok=True)
+    cm_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if cm_dir.is_symlink() or cm_dir.stat().st_uid != os.getuid() or cm_dir.stat().st_mode & 0o022:
+        raise PermissionError(
+            "Control socket directory must be owned and writable only by the current user"
+        )
     return cm_dir
 
 

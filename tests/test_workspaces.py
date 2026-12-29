@@ -228,6 +228,8 @@ async def test_ssh_profile_hooks_and_privacy(monkeypatch, tmp_path):
     w.spawn("pi", "main")
     s = w.manager.get_session("pi/main")
     assert s.unknown
+    with pytest.raises(RuntimeError, match="startup"):
+        w.claim(s, "early", "tui")
     data = b"\033]777;rcli;4;" + base64.b64encode(b"echo hello") + b"\007"
     s._handle_output_data(data[:7])
     s._handle_output_data(data[7:])
@@ -358,6 +360,7 @@ async def test_copilot_activity(local, tmp_path, monkeypatch):
     w.state["vps"] = "online"
     del w.manager.sessions[s.session_id]
     s.session_id = "vps/main"
+    s.ready = True
     w.manager.sessions[s.session_id] = s
     app = Dashboard()
 
@@ -444,3 +447,80 @@ async def test_timeout_requires_human_confirmed_release(local):
         await pilot.press("f2", "shift+f2")
         assert s.get_info().control == "free"
         assert (await w.execute(s, "echo RECOVERED", 2, "cli:agent"))["output"] == "RECOVERED"
+
+
+async def test_offline_close_and_stale_login(tmp_path, monkeypatch):
+    from remote_cli.daemon import DaemonServer
+    from remote_cli.protocol import ActionType, Request
+
+    monkeypatch.setenv("REMOTE_CLI_DIR", str(tmp_path))
+    server = DaemonServer(tmp_path / "test.sock")
+    w = server.work = Workspace(server.session_manager, ":memory:")
+    await w.dispatch(dict(op="add", target="pi", ssh="fixture", enabled=False))
+    reply = await server._dispatch_request(
+        Request(action=ActionType.CLOSE_SESSION, session_id="pi/main")
+    )
+    assert not reply.success and w.hosts["pi"]["names"] == ["main"]
+    first = await w.login("pi")
+    current = await w.login("pi")
+    with pytest.raises(ValueError, match="Stale"):
+        await w.login("pi", first["key"])
+    assert w.pending["pi"] == current["key"]
+
+    class Probe:
+        returncode = None
+
+        def kill(self):
+            self.returncode = -9
+
+        async def wait(self):
+            if self.returncode is None:
+                raise TimeoutError
+            return self.returncode
+
+    probe = Probe()
+
+    async def spawn(*args, **kw):
+        return probe
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    with pytest.raises(ValueError, match="verify"):
+        await w.login("pi", current["key"])
+    assert probe.returncode == -9 and w.state["pi"] == "disabled"
+
+
+def test_reject_untrusted_directories(tmp_path, monkeypatch):
+    from remote_cli.transfer import TransferManager, create_tar_gz_bytes
+    from remote_cli.utils import get_cm_dir
+
+    monkeypatch.setenv("REMOTE_CLI_DIR", str(tmp_path))
+    src = tmp_path / "files"
+    src.mkdir()
+    (tmp_path / "cm").symlink_to(src, target_is_directory=True)
+    with pytest.raises(PermissionError):
+        get_cm_dir()
+
+    class Local:
+        def work(self, *args, **kw):
+            return dict(local=True)
+
+    with pytest.raises(ValueError, match="inside source"):
+        TransferManager(Local()).upload("s_test", src, str(src / "sub"))
+    (src / "link").symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ValueError, match="Symlinks"):
+        create_tar_gz_bytes(src)
+
+
+async def test_shell_script_is_not_idle_and_audit_hides_credentials():
+    from remote_cli.registry import redact
+    from remote_cli.session import Session
+
+    assert Session("s_test", "script", ["/bin/sh", "-c", "sleep 2"]).unknown
+    assert not Session("s_test", "interactive", ["/bin/sh", "-i"]).unknown
+    for text in [
+        "curl -u demo:example https://example.invalid",
+        "curl --user=demo:example",
+        "mysql -pexample",
+        "echo github_pat_example",
+    ]:
+        assert redact(text) == "[hidden]"

@@ -97,7 +97,11 @@ class Session:
         self.seq = 0
         self.epoch = uuid.uuid4().hex[:12]
         self.owner = None
-        self.unknown = os.path.basename(command[0]) not in ("sh", "bash", "zsh", "dash")
+        self.resize_keys = {}
+        # A shell running a script or -c command is not a verified interactive prompt.
+        self.unknown = os.path.basename(command[0]) not in ("sh", "bash", "zsh", "dash") or any(
+            arg not in ("-i", "--noprofile", "--norc") for arg in command[1:]
+        )
         self.observers = {}
         self.hook = None
         self.private = False

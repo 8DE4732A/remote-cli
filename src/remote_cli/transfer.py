@@ -27,7 +27,9 @@ def create_tar_gz_bytes(local_path: Path) -> tuple[bytes, bool]:
 
     with tarfile.open(fileobj=bio, mode="w:gz") as tar:
         if is_dir:
-            for root, _, files in os.walk(local_path):
+            for root, dirs, files in os.walk(local_path):
+                for directory in dirs:
+                    reject_links(Path(root) / directory)
                 for f in files:
                     full_p = Path(root) / f
                     reject_links(full_p)
@@ -126,6 +128,8 @@ class TransferManager:
                 dst = dst / src.name
             reject_links(dst)
             if src.is_dir():
+                if dst.resolve().is_relative_to(src.resolve()):
+                    raise ValueError("Destination is inside source")
                 shutil.copytree(src, dst)
             else:
                 shutil.copyfile(src, dst)
