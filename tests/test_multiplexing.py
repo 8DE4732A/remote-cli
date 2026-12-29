@@ -1,4 +1,5 @@
 import asyncio
+import json
 import socket
 import threading
 import time
@@ -69,7 +70,11 @@ def test_realtime_shared_stream(multiplex_server):
     human_sock.sendall((attach_req.model_dump_json() + "\n").encode("utf-8"))
 
     # Read attach acknowledgment
-    resp_line = human_sock.recv(1024)
+    resp_line = b""
+    while b"\n" not in resp_line:
+        chunk = human_sock.recv(1024)
+        assert chunk
+        resp_line += chunk
     assert b"ATTACH_STREAM_START" in resp_line
 
     # 3. Start background reader for human terminal
@@ -112,6 +117,11 @@ def test_realtime_shared_stream(multiplex_server):
     screen_snapshot = client.snapshot(session_id)
     assert "AGENT_ACTION_12345" in screen_snapshot
     assert "HUMAN_INPUT_67890" in screen_snapshot
+
+    key = json.loads(resp_line.splitlines()[0])["data"]["resize_key"]
+    assert not client.resize(session_id, 32, 100)
+    assert client.resize(session_id, 32, 100, resize_key=key)
+    assert client.get_session(session_id).rows == 32
 
     # Teardown
     stop_reader.set()

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 
 class ActionType(StrEnum):
+    WORK = "work"
     PING = "ping"
     CREATE_SESSION = "create_session"
     LIST_SESSIONS = "list_sessions"
@@ -27,6 +28,7 @@ class SessionInfo(BaseModel):
     created_at: str
     status: str  # "active", "exited"
     exit_code: int | None = None
+    control: str = "free"
     attached_clients: int = 0
     rows: int = 24
     cols: int = 80
@@ -38,8 +40,8 @@ class Request(BaseModel):
     command: list[str] | None = None
     command_str: str | None = None
     name: str | None = None
-    rows: int | None = None
-    cols: int | None = None
+    rows: int | None = Field(None, ge=1, le=300)
+    cols: int | None = Field(None, ge=1, le=600)
     text: str | None = None
     no_newline: bool = False
     ctrl_c: bool = False
@@ -63,4 +65,5 @@ class ExecResult(BaseModel):
     exit_code: int | None = None
     output: str
     duration: float
+    truncated: bool = False
     timed_out: bool = False

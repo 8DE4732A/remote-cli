@@ -55,7 +55,7 @@ def attach_session(session_id: str, socket_path: Path | None = None) -> None:
     # Read acknowledgment
     resp_line = b""
     while b"\n" not in resp_line:
-        chunk = s.recv(1024)
+        chunk = s.recv(1)
         if not chunk:
             break
         resp_line += chunk
@@ -84,7 +84,9 @@ def attach_session(session_id: str, socket_path: Path | None = None) -> None:
     def handle_sigwinch(signum, frame):
         try:
             r, c = get_terminal_size()
-            client_helper.resize(session_id, rows=r, cols=c)
+            client_helper.resize(
+                session_id, rows=r, cols=c, resize_key=(resp.data or {}).get("resize_key")
+            )
         except Exception:
             pass
 

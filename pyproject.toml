@@ -9,6 +9,7 @@ dependencies = [
     "pyte>=0.8.2",
     "rich>=13.9.0",
     "typer>=0.15.0",
+    "textual>=2",
 ]
 
 [project.scripts]
@@ -45,3 +46,12 @@ select = ["E", "F", "I", "W", "UP", "B"]
 ignore = ["E501", "B008"]
 
 
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/remote_cli/*.py", "/tests/*.py", "/integrations/*.sh",
+    "/skills/remote-cli/SKILL.md", "/README.md", "/LICENSE", "/uv.lock",
+]
+
+[tool.hatch.build.targets.wheel.force-include]
+"integrations" = "remote_cli/integrations"
+"skills/remote-cli/SKILL.md" = "remote_cli/SKILL.md"

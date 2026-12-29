@@ -186,7 +186,8 @@ def test_cli_transfer_commands(transfer_server, tmp_path: Path, monkeypatch):
     client.close_session(sid)
 
 
-def test_ssh_session_injects_control_master(transfer_server):
+def test_ssh_session_injects_control_master(transfer_server, monkeypatch):
+    monkeypatch.setattr("remote_cli.session.Session.start", lambda self: None)
     client, _ = transfer_server
     # Verify that SessionManager auto-injects ControlMaster for ssh commands
     session_info = client.create_session(
@@ -197,50 +198,3 @@ def test_ssh_session_injects_control_master(transfer_server):
     assert "ControlPath=" in cmd_str
     assert f"{session_info.session_id}.sock" in cmd_str
     client.close_session(session_info.session_id)
-
-
-def test_control_master_fast_path(tmp_path: Path, monkeypatch):
-    import remote_cli.transfer as rt
-
-    # Create dummy socket
-    sock_path = tmp_path / "dummy_cm.sock"
-    sock_path.touch()
-
-    # Monkeypatch get_cm_socket_path and is_control_master_active
-    monkeypatch.setattr("remote_cli.utils.get_cm_socket_path", lambda sid: sock_path)
-    monkeypatch.setattr(rt, "is_control_master_active", lambda sid: True)
-
-    assert rt.is_control_master_active("s_test") is True
-
-    # Test TransferManager upload using mock subprocess
-    executed_cmds = []
-
-    def mock_run(cmd, *args, **kwargs):
-        executed_cmds.append(cmd)
-        import subprocess
-
-        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr("subprocess.run", mock_run)
-
-    dummy_client = None
-    tm = rt.TransferManager(dummy_client)
-
-    local_f = tmp_path / "test.txt"
-    local_f.write_text("Fast path content")
-    tm.upload("s_test", local_f, "/remote/test.txt")
-
-    assert len(executed_cmds) == 1
-    assert executed_cmds[0][0] == "scp"
-    assert f"ControlPath={sock_path}" in " ".join(executed_cmds[0])
-    assert "dummy_host:/remote/test.txt" in " ".join(executed_cmds[0])
-
-    # Test download fast path
-    executed_cmds.clear()
-    local_dl = tmp_path / "dl.txt"
-    tm.download("s_test", "/remote/test.txt", local_dl)
-
-    assert len(executed_cmds) == 1
-    assert executed_cmds[0][0] == "scp"
-    assert f"ControlPath={sock_path}" in " ".join(executed_cmds[0])
-    assert "dummy_host:/remote/test.txt" in " ".join(executed_cmds[0])

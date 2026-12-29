@@ -15,7 +15,7 @@ from .utils import get_base_dir, get_log_path, get_pid_path
 app = typer.Typer(
     name="remote-cli",
     help="Shared SSH & terminal CLI tool for AI Agent and human co-piloting.",
-    no_args_is_help=True,
+    invoke_without_command=True,
 )
 session_app = typer.Typer(help="Manage terminal sessions.")
 daemon_app = typer.Typer(help="Manage the remote-cli background daemon.")
@@ -98,11 +98,14 @@ def session_create(
 
 
 @session_app.command("list")
-def session_list():
+def session_list(json_output: bool = typer.Option(False, "--json")):
     """List all active and recent sessions."""
     ensure_daemon_running()
     client = Client()
     sessions = client.list_sessions()
+    if json_output:
+        print(json.dumps([s.model_dump() for s in sessions]))
+        return
 
     if not sessions:
         console.print("[dim]No active sessions found.[/dim]")
@@ -113,6 +116,7 @@ def session_list():
     table.add_column("Name", style="cyan")
     table.add_column("Command", style="white")
     table.add_column("Status", style="bold")
+    table.add_column("Control")
     table.add_column("Clients", justify="center")
     table.add_column("Created At", style="dim")
 
@@ -126,6 +130,7 @@ def session_list():
             s.name,
             cmd_str,
             status_str,
+            s.control,
             str(s.attached_clients),
             s.created_at,
         )
@@ -175,9 +180,9 @@ def session_close(session_id: str):
 
 # Shortcut commands at root level
 @app.command("ls")
-def ls_shortcut():
+def ls_shortcut(json_output: bool = typer.Option(False, "--json")):
     """Shortcut for `session list`."""
-    session_list()
+    session_list(json_output)
 
 
 @app.command("attach")
@@ -194,6 +199,7 @@ def attach_shortcut(
 def exec_command(
     session_id: str = typer.Argument(..., help="Target session ID"),
     command: str = typer.Argument(..., help="Shell command to execute"),
+    label: str | None = None,
     timeout: float = typer.Option(30.0, "--timeout", "-t", help="Timeout in seconds"),
     json_output: bool = typer.Option(False, "--json", help="Output results in JSON format"),
 ):
@@ -201,21 +207,32 @@ def exec_command(
     ensure_daemon_running()
     client = Client()
     try:
-        res = client.exec_command(session_id, command, timeout=timeout)
+        from .protocol import ExecResult
+
+        res = ExecResult.model_validate(
+            client.work("exec", target=session_id, command=command, timeout=timeout, label=label)
+        )
     except Exception as e:
         if json_output:
-            console.print(json.dumps({"success": False, "error": str(e)}))
+            print(json.dumps({"success": False, "error": str(e)}))
         else:
             err_console.print(f"[red]Execution error:[/red] {e}")
         raise typer.Exit(1) from None
 
     if json_output:
         print(res.model_dump_json(indent=2))
+        if res.timed_out:
+            raise typer.Exit(124)
+        if res.exit_code:
+            raise typer.Exit(res.exit_code)
     else:
         if res.output:
             print(res.output)
         if res.timed_out:
             err_console.print(f"[bold red]Command timed out after {timeout}s[/bold red]")
+            err_console.print(
+                f"Outcome unknown. In the TUI select {res.session_id}, press F2, verify an idle shell prompt and empty line, then press Shift+F2. Do not replay the command."
+            )
             raise typer.Exit(124)
         if res.exit_code is not None and res.exit_code != 0:
             raise typer.Exit(res.exit_code)
@@ -268,11 +285,18 @@ def snapshot_command(
 def logs_command(
     session_id: str = typer.Argument(..., help="Target session ID"),
     lines: int = typer.Option(100, "--lines", "-n", help="Number of lines to retrieve"),
+    since: float | None = None,
+    cursor: str | None = None,
+    json_output: bool = typer.Option(False, "--json"),
 ):
     """View recent output scrollback logs."""
     ensure_daemon_running()
     client = Client()
     try:
+        if since is not None or cursor or json_output:
+            data = client.work("logs", target=session_id, since=since, cursor=cursor)
+            print(json.dumps(data) if json_output else data["text"])
+            return
         log_lines = client.logs(session_id, lines=lines)
         for line in log_lines:
             print(line)
@@ -400,6 +424,11 @@ def daemon_status():
         console.print(f"Log File: {get_log_path()}")
     else:
         console.print("[yellow]Daemon is stopped.[/yellow]")
+
+
+from .commands import register  # noqa: E402
+
+register(app, session_app, daemon_app)
 
 
 def main():

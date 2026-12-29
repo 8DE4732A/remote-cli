@@ -12,12 +12,12 @@ class VirtualScreen:
         self.cols = cols
         self.rows = rows
         self.screen = pyte.HistoryScreen(cols, rows, history=history)
-        self.stream = pyte.Stream(self.screen)
+        self.stream = pyte.ByteStream(self.screen)
 
     def feed(self, data: bytes) -> None:
         """Feeds raw byte output from PTY into the terminal emulator."""
         try:
-            text = data.decode("utf-8", errors="replace")
+            text = data
             self.stream.feed(text)
         except Exception:
             pass
@@ -50,9 +50,12 @@ class RingBuffer:
         self._total_bytes = 0
 
     def append(self, data: bytes) -> None:
+        data = data[-self.max_bytes :]
         self._raw_chunks.append(data)
         self._total_bytes += len(data)
-        while self._total_bytes > self.max_bytes and len(self._raw_chunks) > 1:
+        while (
+            len(self._raw_chunks) > self.max_lines or self._total_bytes > self.max_bytes
+        ) and len(self._raw_chunks) > 1:
             popped = self._raw_chunks.popleft()
             self._total_bytes -= len(popped)
 

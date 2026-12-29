@@ -56,6 +56,15 @@ class Client:
         finally:
             s.close()
 
+    def work(self, op, source="cli", **args):
+        resp = self._send_request(
+            Request(action=ActionType.WORK, name=source, extra=dict(op=op, **args)),
+            timeout=None if op == "wait" else max(10, args.get("timeout", 30) + 5),
+        )
+        if not resp.success:
+            raise RuntimeError(resp.error)
+        return resp.data
+
     def ping(self) -> bool:
         """Checks if daemon is reachable and responding."""
         try:
@@ -153,9 +162,10 @@ class Client:
             raise RuntimeError(resp.error or resp.message)
         return resp.data.get("lines", [])
 
-    def resize(self, session_id: str, rows: int, cols: int) -> bool:
+    def resize(self, session_id: str, rows: int, cols: int, resize_key: str | None = None) -> bool:
         req = Request(
             action=ActionType.RESIZE,
+            extra={"resize_key": resize_key},
             session_id=session_id,
             rows=rows,
             cols=cols,
