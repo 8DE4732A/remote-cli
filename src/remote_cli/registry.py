@@ -340,9 +340,12 @@ class Registry:
         if previous and previous.status == "active":
             raise ValueError("Session already active")
         token = uuid.uuid4().hex
-        remote = f"printf 'RCLI_{token}\\n'; exec env HISTFILE=/dev/null bash --noprofile --norc -i"
+        remote = (
+            f"exec env HISTFILE=/dev/null PROMPT_COMMAND='unset PROMPT_COMMAND; echo RCLI_{token}' "
+            "bash --noprofile --norc -i"
+        )
         if p["tmux"]:
-            remote = f"exec tmux new-session -A -s rcli_{h}_{name}"
+            remote = f"exec tmux new-session -A -s rcli_{len(h)}_{h}_{name}"
         s = Session(
             sid,
             sid,

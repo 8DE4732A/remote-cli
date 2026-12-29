@@ -267,3 +267,78 @@ def test_transfer_mux_only(tmp_path, monkeypatch):
     link.symlink_to(local)
     with pytest.raises(ValueError):
         m.upload("test", link, "/remote/file")
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+async def test_hook_scripts(shell):
+    import re
+    import shutil
+
+    if not shutil.which(shell):
+        pytest.skip(shell)
+    command = [shell, "-f", "-i"] if shell == "zsh" else [shell, "--noprofile", "--norc", "-i"]
+    s = SessionManager().create_session(command)
+    try:
+        for line in [f"source integrations/{shell}.sh", "echo hello", "false", "echo done"]:
+            await asyncio.sleep(0.12)
+            s.write_input((line + "\n").encode())
+        await asyncio.sleep(0.25)
+        matches = re.findall(rb"777;rcli;(\d+);([a-zA-Z0-9+/=]+)\007", s.buffer.get_raw_bytes())
+        assert (b"1", b"false") in [(k, base64.b64decode(v)) for k, v in matches]
+    finally:
+        s.close()
+
+
+def test_singleton_and_bare_tty():
+    import fcntl
+    import pty
+    import select
+    import struct
+    import tempfile
+    import termios
+    import time
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as root:
+        env = dict(os.environ, REMOTE_CLI_DIR=root, TERM="xterm-256color")
+
+        def cli(*args):
+            return subprocess.run(
+                ["remote-cli", *args],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=True,
+                timeout=10,
+            ).stdout
+
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
+        try:
+            procs = [subprocess.Popen(["remote-cli", "daemon", "start"], env=env) for _ in range(4)]
+            assert all(p.wait(timeout=10) == 0 for p in procs)
+            assert os.stat(root + "/remote-cli.sock").st_mode & 0o777 == 0o600
+            cli("session", "create", "-d", "--", "/bin/sh")
+            sid = json.loads(cli("ls", "--json"))[0]["session_id"]
+            with subprocess.Popen(
+                ["remote-cli"], env=env, stdin=slave, stdout=slave, stderr=slave
+            ) as app:
+                try:
+                    output = b""
+                    deadline = time.monotonic() + 7
+                    while time.monotonic() < deadline and sid.encode() not in output:
+                        if select.select([master], [], [], 0.1)[0]:
+                            output += os.read(master, 8192)
+                    assert sid.encode() in output
+                    os.write(master, b"\033[21~")
+                    while app.poll() is None and time.monotonic() < deadline:
+                        if select.select([master], [], [], 0.1)[0]:
+                            os.read(master, 8192)
+                    assert app.poll() == 0
+                finally:
+                    if app.poll() is None:
+                        app.kill()
+            assert cli("exec", sid, "echo live").strip() == "live"
+        finally:
+            os.close(master)
+            os.close(slave)
+            cli("daemon", "stop")

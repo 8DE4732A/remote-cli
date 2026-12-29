@@ -26,11 +26,15 @@ class DaemonServer:
         self.session_manager = SessionManager()
         self.server: asyncio.Server | None = None
         self.running = False
+        self.clients = 0
 
     async def handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         try:
+            self.clients += 1
+            if self.clients > 128:
+                return
             line = await asyncio.wait_for(reader.readline(), 10)
             if not line:
                 return
@@ -62,11 +66,12 @@ class DaemonServer:
             except Exception:
                 pass
         finally:
+            self.clients -= 1
             try:
                 writer.close()
                 await asyncio.wait_for(writer.wait_closed(), 3)
             except Exception:
-                pass
+                writer.transport.abort()
 
     async def _handle_attach(
         self, req: Request, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -87,7 +92,7 @@ class DaemonServer:
         await writer.drain()
 
         # If client passed initial window size, apply it
-        if not session.owner and req.rows and req.cols:
+        if not session.owner and not session.active_watcher and req.rows and req.cols:
             session.resize(req.rows, req.cols)
 
         # Attach writer to session
@@ -126,6 +131,8 @@ class DaemonServer:
             return Response(success=True, message="pong")
 
         elif req.action == ActionType.CREATE_SESSION:
+            if len(self.session_manager.sessions) >= 128:
+                raise RuntimeError("Session limit reached")
             command = req.command or ["/bin/bash"]
             rows = req.rows or 24
             cols = req.cols or 80
@@ -216,7 +223,7 @@ class DaemonServer:
             session = self.session_manager.get_session(req.session_id or "")
             if not session:
                 return Response(success=False, error="Session not found")
-            if not session.owner and req.rows and req.cols:
+            if not session.owner and not session.active_watcher and req.rows and req.cols:
                 session.resize(req.rows, req.cols)
             return Response(success=True, message="Resized")
 

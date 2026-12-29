@@ -118,15 +118,15 @@ LogLevel VERBOSE
                 cli("host", "edit", "test", "--tmux")
                 wait()
                 time.sleep(0.6)
-                assert "rcli_test_main" in cli("run", "test", "tmux ls")
+                assert "rcli_4_test_main" in cli("run", "test", "tmux ls")
                 cli("host", "disconnect", "test")
                 cli("host", "connect", "test")
                 wait()
-                assert "rcli_test_main" in cli("run", "test", "tmux ls")
+                assert "rcli_4_test_main" in cli("run", "test", "tmux ls")
                 cli(
                     "run",
                     "test",
-                    "tmux kill-session -t rcli_test_main; tmux kill-session -t rcli_test_logs",
+                    "tmux kill-session -t rcli_4_test_main; tmux kill-session -t rcli_4_test_logs",
                 )
         except Exception:
             if log.exists():

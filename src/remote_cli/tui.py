@@ -251,6 +251,16 @@ class Dashboard(App):
     async def action_history(self):
         await self.switch("history")
 
+    async def on_paste(self, event):
+        if self.mine and not self.query_one(Input).display:
+            if len(event.text.encode()) > 2048 or any(c in event.text for c in "\r\n\033"):
+                self.notify("Only single-line pastes up to 2048 bytes are supported")
+                return
+            try:
+                await self.control("input", text=event.text)
+            except RuntimeError as e:
+                self.notify(str(e))
+
     async def on_key(self, event):
         key = event.key
         if self.query_one(Input).display:
@@ -260,7 +270,10 @@ class Dashboard(App):
             return
         if self.mine:
             if key == "shift+f2":
-                await self.control("release", confirmed=True)
+                try:
+                    await self.control("release", confirmed=True)
+                except RuntimeError as e:
+                    self.notify(str(e))
                 await self.poll()
                 return
             seq = {

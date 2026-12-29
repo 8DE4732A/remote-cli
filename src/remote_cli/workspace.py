@@ -76,11 +76,17 @@ class Workspace(Registry):
         start = time.monotonic()
 
         async def drain(stream, key):
-            while data := await stream.read(8192):
-                buf = j[key] + data.decode(errors="replace")
+            import codecs
+
+            decoder = codecs.getincrementaldecoder("utf8")("replace")
+            while True:
+                data = await stream.read(8192)
+                buf = j[key] + decoder.decode(data, final=not data)
                 if len(buf) > 131072:
                     j["truncated"] = True
                 j[key] = buf[-131072:]
+                if not data:
+                    return
 
         try:
             async with asyncio.timeout(timeout):
@@ -199,6 +205,14 @@ class Workspace(Registry):
                 return result
         if op == "new":
             return self.spawn(h, name)
+        if op in ("run", "exec"):
+            if (
+                not isinstance(d.get("command"), str)
+                or not d["command"].strip()
+                or "\x00" in d["command"]
+                or not 0 < d.get("timeout", 30) <= 86400
+            ):
+                raise ValueError("Supply a command and timeout up to 86400 seconds")
         if op == "run":
             if self.state.get(h) != "online":
                 raise RuntimeError("Host offline")
