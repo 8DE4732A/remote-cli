@@ -15,7 +15,7 @@ from .utils import get_base_dir, get_log_path, get_pid_path
 app = typer.Typer(
     name="remote-cli",
     help="Shared SSH & terminal CLI tool for AI Agent and human co-piloting.",
-    no_args_is_help=True,
+    invoke_without_command=True,
 )
 session_app = typer.Typer(help="Manage terminal sessions.")
 daemon_app = typer.Typer(help="Manage the remote-cli background daemon.")
@@ -204,13 +204,17 @@ def exec_command(
         res = client.exec_command(session_id, command, timeout=timeout)
     except Exception as e:
         if json_output:
-            console.print(json.dumps({"success": False, "error": str(e)}))
+            print(json.dumps({"success": False, "error": str(e)}))
         else:
             err_console.print(f"[red]Execution error:[/red] {e}")
         raise typer.Exit(1) from None
 
     if json_output:
         print(res.model_dump_json(indent=2))
+        if res.timed_out:
+            raise typer.Exit(124)
+        if res.exit_code:
+            raise typer.Exit(res.exit_code)
     else:
         if res.output:
             print(res.output)
@@ -268,11 +272,18 @@ def snapshot_command(
 def logs_command(
     session_id: str = typer.Argument(..., help="Target session ID"),
     lines: int = typer.Option(100, "--lines", "-n", help="Number of lines to retrieve"),
+    since: float | None = None,
+    cursor: str | None = None,
+    json_output: bool = typer.Option(False, "--json"),
 ):
     """View recent output scrollback logs."""
     ensure_daemon_running()
     client = Client()
     try:
+        if since is not None or cursor or json_output:
+            data = client.work("logs", target=session_id, since=since, cursor=cursor)
+            print(json.dumps(data) if json_output else data["text"])
+            return
         log_lines = client.logs(session_id, lines=lines)
         for line in log_lines:
             print(line)
@@ -400,6 +411,11 @@ def daemon_status():
         console.print(f"Log File: {get_log_path()}")
     else:
         console.print("[yellow]Daemon is stopped.[/yellow]")
+
+
+from .commands import register  # noqa: E402
+
+register(app, session_app, daemon_app)
 
 
 def main():

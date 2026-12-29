@@ -1,0 +1,313 @@
+import asyncio
+import base64
+import re
+import time
+import uuid
+
+from .registry import Registry, channel
+from .utils import get_cm_socket_path
+
+
+class Workspace(Registry):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.lock = asyncio.Lock()
+
+    def resolve(self, sid):
+        return sid + "/main" if sid in self.hosts else sid
+
+    def permit(self, h, write=False):
+        access = self.hosts.get(h, {}).get("access", "deny")
+        if access == "deny" or (write and access != "allow"):
+            raise ValueError("Host access denied")
+
+    def release(self, s, actor, confirmed=False):
+        s.owner = None
+        if confirmed and (
+            s.ready
+            or s.command[0] != "ssh"
+            or self.hosts.get(s.session_id.partition("/")[0], {}).get("tmux")
+        ):
+            s.unknown = False
+        self.record(s.session_id, "control", "released", actor)
+
+    def claim(self, s, key, actor):
+        if s.active_watcher or (s.owner and s.owner != key):
+            raise RuntimeError("Session busy or controlled")
+        if not s.owner:
+            self.record(s.session_id, "control", "acquired", actor)
+        s.owner = key
+
+    def expire(self):
+        for s in self.manager.sessions.values():
+            for k, t in list(s.observers.items()):
+                if time.monotonic() - t > 10:
+                    del s.observers[k]
+                    if s.owner == k:
+                        self.release(s, "expired")
+
+    async def execute(self, s, cmd, timeout, actor):
+        ref = uuid.uuid4().hex
+        start = time.monotonic()
+        self.record(s.session_id, "exec", "started", actor, cmd, ref)
+        status = "unknown"
+        code = None
+        try:
+            result = await s.execute_command(cmd, timeout)
+            code = result.exit_code
+            status = "timeout" if result.timed_out else "failed" if code else "completed"
+            return result.model_dump()
+        except (RuntimeError, ValueError):
+            status = "rejected" if s.status == "active" else "disconnected"
+            raise
+        finally:
+            self.record(
+                s.session_id, "exec", status, actor, cmd, ref, code, time.monotonic() - start
+            )
+
+    async def run_job(self, j, cmd, timeout, actor):
+        h = j["host"]
+        proc = None
+        start = time.monotonic()
+
+        async def drain(stream, key):
+            while data := await stream.read(8192):
+                buf = j[key] + data.decode(errors="replace")
+                if len(buf) > 131072:
+                    j["truncated"] = True
+                j[key] = buf[-131072:]
+
+        try:
+            async with asyncio.timeout(timeout):
+                proc = await asyncio.create_subprocess_exec(
+                    "ssh",
+                    *channel(get_cm_socket_path(h)),
+                    "-T",
+                    self.hosts[h]["ssh"],
+                    cmd,
+                    stdin=-3,
+                    stdout=-1,
+                    stderr=-1,
+                )
+                await asyncio.gather(
+                    drain(proc.stdout, "stdout"), drain(proc.stderr, "stderr"), proc.wait()
+                )
+                code = proc.returncode
+                j.update(
+                    exit_code=code,
+                    status="unknown"
+                    if code == 255 or code < 0
+                    else "failed"
+                    if code
+                    else "completed",
+                )
+        except TimeoutError:
+            j.update(status="timeout")
+        except asyncio.CancelledError:
+            j.update(status="cancelled")
+        except Exception:
+            j.update(status="failed")
+        finally:
+            j["duration"] = time.monotonic() - start
+            self.record(h, "run", j["status"], actor, cmd, j["id"], j["exit_code"], j["duration"])
+            if proc and proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.communicate()
+
+    async def dispatch(self, d, source="cli"):
+        op = d["op"]
+        agent = source == "mcp"
+        actor = source
+        if label := d.get("label"):
+            if not re.fullmatch(r"[\w.-]{1,32}", label):
+                raise ValueError("Invalid actor label")
+            actor += ":" + label
+        sid = self.resolve(d.get("target", ""))
+        h, _, name = sid.partition("/")
+        if agent and op not in (
+            "hosts",
+            "sessions",
+            "status",
+            "exec",
+            "run",
+            "jobs",
+            "job",
+            "wait",
+            "cancel",
+            "logs",
+            "snapshot",
+        ):
+            raise ValueError("Unsupported MCP operation")
+        if op in ("hosts", "sessions", "jobs"):
+            visible = {k for k, v in self.hosts.items() if not agent or v["access"] != "deny"}
+            if op == "hosts":
+                return [self.describe(k) for k in sorted(visible)]
+            if op == "sessions":
+                return [
+                    s.model_dump(exclude={"command"})
+                    for s in self.manager.list_sessions()
+                    if not agent or s.session_id.partition("/")[0] in visible
+                ]
+            return [
+                {k: v for k, v in j.items() if k not in ("stdout", "stderr")}
+                for j, _ in self.jobs.values()
+                if not agent or j["host"] in visible
+            ]
+        if op in ("job", "wait", "cancel"):
+            j, t = self.jobs[d["id"]]
+            if agent:
+                self.permit(j["host"], op == "cancel")
+            if op == "cancel" and not t.done():
+                t.cancel()
+            if op != "job":
+                await asyncio.shield(t)
+            if agent:
+                self.permit(j["host"])
+            return j
+        if agent:
+            self.permit(h, op in ("run", "exec"))
+        if op == "status":
+            return self.describe(h)
+        if op == "audit":
+            return self.audit(d)
+        if op in ("add", "edit", "enable", "disable", "connect", "disconnect", "remove"):
+            async with self.lock:
+                if (
+                    op in ("remove", "edit", "disconnect", "disable", "connect", "enable")
+                    and any(
+                        k.startswith(h + "/") and (s.owner or s.active_watcher)
+                        for k, s in self.manager.sessions.items()
+                    )
+                    and not d.get("force")
+                ):
+                    raise RuntimeError("Active controller or exec, release first")
+                result = await self.change(op, d["target"], d)
+                self.record(h, "host", op, actor)
+                return result
+        if op == "new":
+            return self.spawn(h, name)
+        if op == "run":
+            if self.state.get(h) != "online":
+                raise RuntimeError("Host offline")
+            if len(self.jobs) >= 64:
+                finished = next((k for k, (_, t) in self.jobs.items() if t.done()), None)
+                if not finished:
+                    raise RuntimeError("Job limit reached")
+                del self.jobs[finished]
+            ref = uuid.uuid4().hex
+            cmd = d["command"]
+            self.record(h, "run", "started", actor, cmd, ref)
+            j = dict(
+                id=ref,
+                host=h,
+                status="running",
+                stdout="",
+                stderr="",
+                exit_code=None,
+                truncated=False,
+            )
+            task = asyncio.create_task(self.run_job(j, cmd, d.get("timeout", 30), actor))
+            self.jobs[ref] = (j, task)
+            if not d.get("background"):
+                await asyncio.shield(task)
+            return j
+        s = self.manager.get_session(sid)
+        if not s:
+            raise ValueError("Session unavailable")
+        if op == "exec":
+            return await self.execute(s, d["command"], d.get("timeout", 30), actor)
+        if op == "snapshot":
+            return dict(snapshot=s.screen.snapshot())
+        if op == "logs":
+            if s.private:
+                raise ValueError("History disabled")
+            return events(s, d)
+        if op == "transfer":
+            self.record(sid, "transfer", "requested", actor)
+            if s.command[0] == "ssh":
+                key = h if "/" in sid else sid
+                if not get_cm_socket_path(key).is_socket():
+                    raise RuntimeError("No SSH master")
+                return dict(
+                    key=key, target=self.hosts[h]["ssh"] if h in self.hosts else "localhost"
+                )
+            if s.command[0] in ("/bin/sh", "/bin/bash", "/bin/zsh"):
+                return dict(local=True)
+            raise ValueError("Unsupported transport")
+        key = d["key"]
+        if not re.fullmatch("[a-f0-9]{32}", key):
+            raise ValueError("Invalid observer")
+        if d.get("epoch", s.epoch) != s.epoch and op != "frame":
+            raise RuntimeError("Session replaced")
+        if op == "leave":
+            s.observers.pop(key, None)
+            if s.owner == key:
+                self.release(s, actor)
+            return True
+        if len(s.observers) >= 64 and key not in s.observers:
+            raise RuntimeError("Observer limit")
+        s.observers[key] = time.monotonic()
+        if op == "take":
+            self.claim(s, key, actor)
+        if op == "release" and s.owner == key:
+            self.release(s, actor, d.get("confirmed"))
+        if op == "input":
+            if key != s.owner:
+                raise RuntimeError("Take control first")
+            s.unknown = True
+            s.write_input(d["text"].encode())
+        if op == "frame":
+            if key == s.owner and d.get("size"):
+                rows, cols = d["size"]
+                if 1 <= rows <= 300 and 1 <= cols <= 600 and (rows, cols) != (s.rows, s.cols):
+                    s.resize(rows, cols)
+            info = s.get_info().model_dump()
+            revision = [s.epoch, s.seq, s.rows, s.cols]
+            return dict(
+                info=info,
+                mine=s.owner == key,
+                revision=revision,
+                screen=render(s.screen.screen) if d.get("revision") != revision else None,
+            )
+        return True
+
+
+def events(s, d):
+    cursor = d.get("cursor")
+    first = s.events[0][0] if s.events else 1
+    epoch, _, num = (cursor or f"{s.epoch}:0").partition(":")
+    pos = int(num)
+    rotated = epoch != s.epoch or pos < first - 1 or pos > s.seq
+    data = b"".join(
+        b for i, t, b in s.events if (rotated or i > pos) and t >= (d.get("since") or 0)
+    )
+    return dict(
+        cursor=f"{s.epoch}:{s.seq}",
+        rotated=rotated,
+        bytes=base64.b64encode(data).decode(),
+        text=data.decode(errors="replace"),
+    )
+
+
+def render(screen):
+    lines = []
+    for y in range(screen.lines):
+        row = []
+        for x in range(screen.columns):
+            c = screen.buffer[y][x]
+            style = (
+                c.fg,
+                c.bg,
+                c.bold,
+                c.reverse
+                ^ (not screen.cursor.hidden and screen.cursor.x == x and screen.cursor.y == y),
+            )
+            if row and row[-1][1] == style:
+                row[-1][0] += c.data
+            else:
+                row.append([c.data, style])
+        lines.append(row)
+    return lines

@@ -55,7 +55,7 @@ def attach_session(session_id: str, socket_path: Path | None = None) -> None:
     # Read acknowledgment
     resp_line = b""
     while b"\n" not in resp_line:
-        chunk = s.recv(1024)
+        chunk = s.recv(1)
         if not chunk:
             break
         resp_line += chunk

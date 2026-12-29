@@ -56,6 +56,15 @@ class Client:
         finally:
             s.close()
 
+    def work(self, op, source="cli", **args):
+        resp = self._send_request(
+            Request(action=ActionType.WORK, name=source, extra=dict(op=op, **args)),
+            timeout=None if op == "wait" else max(10, args.get("timeout", 30) + 5),
+        )
+        if not resp.success:
+            raise RuntimeError(resp.error)
+        return resp.data
+
     def ping(self) -> bool:
         """Checks if daemon is reachable and responding."""
         try:

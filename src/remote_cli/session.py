@@ -23,9 +23,10 @@ class ExecWatcher:
         self.raw_command = raw_command
         self.start_marker = f"__REMOTE_CLI_START_{sentinel_id}__"
         self.end_marker_prefix = f"__REMOTE_CLI_END_{sentinel_id}_"
-        self.end_marker_regex = re.compile(rf"{re.escape(self.end_marker_prefix)}(\d+)__")
+        self.end_marker_regex = re.compile(rf"{re.escape(self.end_marker_prefix)}(\d{{1,3}})__")
         self.future: asyncio.Future[ExecResult] = asyncio.get_event_loop().create_future()
         self.buffer = ""
+        self.truncated = False
         self.start_seen = False
         self.start_time = asyncio.get_event_loop().time()
 
@@ -34,20 +35,20 @@ class ExecWatcher:
             return
         self.buffer += text
 
-        # Check for end marker
+        if not self.start_seen:
+            _, sep, tail = self.buffer.partition(self.start_marker)
+            if not sep:
+                self.buffer = self.buffer[-128:]
+                return
+            self.start_seen = True
+            self.buffer = tail
+        if len(self.buffer) > 131072:
+            self.truncated = True
+            self.buffer = self.buffer[-131072:]
         match = self.end_marker_regex.search(self.buffer)
         if match:
             exit_code = int(match.group(1))
-            end_pos = match.start()
-
-            # Extract output between the executed start marker and end marker
-            content = self.buffer[:end_pos]
-            if self.start_marker in content:
-                _, _, after_start = content.rpartition(self.start_marker)
-                output = after_start
-            else:
-                output = content
-
+            output = self.buffer[: match.start()]
             # Clean output: strip ANSI codes, normalize CRLF to LF, and strip leading/trailing newlines
             clean_output = strip_ansi(output).replace("\r\n", "\n").replace("\r", "\n").strip("\n")
             duration = asyncio.get_event_loop().time() - self.start_time
@@ -57,6 +58,7 @@ class ExecWatcher:
                 exit_code=exit_code,
                 output=clean_output,
                 duration=round(duration, 3),
+                truncated=self.truncated,
                 timed_out=False,
             )
             self.future.set_result(result)
@@ -86,6 +88,17 @@ class Session:
         self.process: asyncio.subprocess.Process | None = None
         self.screen = VirtualScreen(cols=cols, rows=rows)
         self.buffer = RingBuffer()
+        from collections import deque
+
+        self.events = deque(maxlen=512)
+        self.seq = 0
+        self.epoch = uuid.uuid4().hex[:12]
+        self.owner = None
+        self.unknown = os.path.basename(command[0]) not in ("sh", "bash", "zsh", "dash")
+        self.observers = {}
+        self.hook = None
+        self.private = False
+        self.ready = None
 
         self.attached_writers: set[asyncio.StreamWriter] = set()
         self.active_watcher: ExecWatcher | None = None
@@ -104,32 +117,23 @@ class Session:
         flags = fcntl.fcntl(master_fd, fcntl.F_GETFL)
         fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
 
-        # Spawn subprocess
-        try:
-            self.process = asyncio.subprocess.Process(
-                transport=None,  # Handled directly via PTY fd
-                protocol=None,
-                loop=self.loop,
-            )
-        except Exception:
-            pass
-
-        # Use os.fork or subprocess with slave_fd
         import subprocess
 
-        # Set slave fd inheritable
-        os.set_inheritable(slave_fd, True)
-
-        proc = subprocess.Popen(
-            self.command,
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            preexec_fn=os.setsid,
-            close_fds=True,
-        )
-        os.close(slave_fd)
-        self._proc = proc
+        try:
+            self._proc = subprocess.Popen(
+                self.command,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except Exception:
+            os.close(master_fd)
+            self.master_fd = None
+            raise
+        finally:
+            os.close(slave_fd)
 
         # Add reader to event loop
         self.loop.add_reader(self.master_fd, self._on_pty_readable)
@@ -152,7 +156,14 @@ class Session:
     def _handle_output_data(self, data: bytes) -> None:
         """Processes output bytes received from PTY."""
         self.screen.feed(data)
-        self.buffer.append(data)
+        import time
+
+        self.seq += 1
+        self.events.append((self.seq, time.time(), data))
+        if not self.private:
+            self.buffer.append(data)
+        if self.hook:
+            self.hook(data)
 
         if self.active_watcher:
             text = data.decode("utf-8", errors="replace")
@@ -161,7 +172,11 @@ class Session:
         dead_writers = set()
         for writer in self.attached_writers:
             try:
-                writer.write(data)
+                if writer.transport.get_write_buffer_size() > 262144:
+                    writer.transport.abort()
+                    dead_writers.add(writer)
+                else:
+                    writer.write(data)
             except Exception:
                 dead_writers.add(writer)
 
@@ -204,16 +219,6 @@ class Session:
             except Exception:
                 pass
 
-        # Clean up ControlMaster socket if exists
-        try:
-            from .utils import get_cm_socket_path
-
-            cm_sock = get_cm_socket_path(self.session_id)
-            if cm_sock.exists():
-                cm_sock.unlink()
-        except Exception:
-            pass
-
         # Notify attached writers
         for writer in list(self.attached_writers):
             try:
@@ -232,42 +237,9 @@ class Session:
         """Writes raw input bytes to the PTY with non-blocking flow control and echo draining."""
         if self.master_fd is None or self.status != "active":
             raise RuntimeError(f"Session {self.session_id} is not active")
-        try:
-            import select
-            import time
-
-            total_written = 0
-            total_len = len(data)
-
-            while total_written < total_len:
-                if self.master_fd is None or self.status != "active":
-                    break
-
-                # 1. Drain pending output from PTY to prevent slave echo buffer deadlock
-                try:
-                    rlist, _, _ = select.select([self.master_fd], [], [], 0)
-                    if self.master_fd in rlist:
-                        chunk_out = os.read(self.master_fd, 4096)
-                        if chunk_out:
-                            self._handle_output_data(chunk_out)
-                except Exception:
-                    pass
-
-                # 2. Write chunk
-                chunk = data[total_written : total_written + 512]
-                try:
-                    n = os.write(self.master_fd, chunk)
-                    total_written += n
-                    if total_len > 512:
-                        time.sleep(0.0005)
-                except (BlockingIOError, InterruptedError):
-                    # PTY buffer full: wait briefly and drain
-                    try:
-                        select.select([self.master_fd], [self.master_fd], [], 0.02)
-                    except Exception:
-                        pass
-        except Exception as e:
-            raise RuntimeError(f"Failed to write to session {self.session_id}: {e}") from e
+        if os.write(self.master_fd, data) != len(data):
+            self.unknown = True
+            raise RuntimeError("Partial input, shell state unknown")
 
     def attach_client(self, writer: asyncio.StreamWriter) -> None:
         """Registers a client stream for live output broadcast."""
@@ -279,6 +251,8 @@ class Session:
 
     async def execute_command(self, command: str, timeout: float = 30.0) -> ExecResult:
         """Executes a command and waits for completion sentinel."""
+        if self.owner or self.unknown or self.active_watcher:
+            raise RuntimeError("busy, controlled or unknown shell state; use run")
         async with self.exec_lock:
             if self.master_fd is None or self.status != "active":
                 raise RuntimeError(f"Session {self.session_id} is not active")
@@ -287,18 +261,19 @@ class Session:
             watcher = ExecWatcher(sentinel_id, command)
             self.active_watcher = watcher
 
-            # Format injection with POSIX printf for clean delimiter detection
-            # Command: printf "\n%s\n" "<START>"; <CMD>; printf "\n%s%d__\n" "<END_PREFIX>" "$?"
-            cmd_payload = (
-                f'printf "\\n%s\\n" "{watcher.start_marker}"; '
-                f"{command}; "
-                f'printf "\\n%s%d__\\n" "{watcher.end_marker_prefix}" "$?"\n'
-            )
+            import shlex
 
-            self.write_input(cmd_payload.encode("utf-8"))
-
+            payload = (
+                f" printf '\\n%s\\n' {watcher.start_marker[:10]}''{watcher.start_marker[10:]}; "
+                f"eval {shlex.quote(command)}; printf '\\n%s%d__\\n' {watcher.end_marker_prefix} \"$?\"\n"
+            ).encode()
             try:
+                if len(payload) > 3500 or re.search(r"[\x00-\x1f\x7f]", command):
+                    raise ValueError("Use run for long or multiline commands")
+                self.unknown = True
+                self.write_input(payload)
                 result = await asyncio.wait_for(watcher.future, timeout=timeout)
+                self.unknown = False
                 result.session_id = self.session_id
                 return result
             except TimeoutError:
@@ -329,11 +304,20 @@ class Session:
         return SessionInfo(
             session_id=self.session_id,
             name=self.name,
-            command=self.command,
+            command=self.command
+            if self.command[0] == "ssh" and self.session_id.startswith("s_")
+            else self.command[:1],
             created_at=self.created_at,
             status=self.status,
             exit_code=self.exit_code,
-            attached_clients=len(self.attached_writers),
+            control="busy"
+            if self.active_watcher
+            else "controlled"
+            if self.owner
+            else "unknown"
+            if self.unknown
+            else "free",
+            attached_clients=len(self.attached_writers) + len(self.observers),
             rows=self.rows,
             cols=self.cols,
         )
@@ -369,7 +353,7 @@ class SessionManager:
                     "-o",
                     f"ControlPath={cm_sock}",
                     "-o",
-                    "ControlPersist=600s",
+                    "ControlPersist=no",
                 ]
                 final_command = [final_command[0]] + cm_options + final_command[1:]
 
