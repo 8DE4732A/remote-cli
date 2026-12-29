@@ -105,6 +105,10 @@ The command and output appear in vps/main. To watch vps/logs, select it and use 
 
 Choose `run` explicitly for isolated, parallel or long background tasks. Even synchronous run uses an independent channel. If a command appears in F5 Audit but the terminal stays unchanged, check the event kind. For run, open F6 Jobs for stdout and stderr.
 
+The terminal shows the latest shared exec preview and status. Each host in the sidebar shows running and retained job counts plus a preview of the newest running job or most recent result. Jobs never write into the terminal or change its owner. F6 opens the current host's running or latest job when available, including synchronous runs. Use ↑/↓ to select a job across hosts. The selection stays on that job as others arrive. F8 returns to the session in observe mode. As with Audit, opening Jobs releases input control.
+
+Jobs shows the last 4096 characters of each stream. Use `remote-cli jobs status JOB_ID --json` for the larger retained result. Previews apply audit redaction and disappear for private profiles. Actual terminal and job output can still contain sensitive text. Restart the daemon after upgrading when it is safe to lose ordinary sessions and job results.
+
 ```sh
 remote-cli exec vps 'cd /tmp' --json
 remote-cli exec vps 'pwd' --label operator --json

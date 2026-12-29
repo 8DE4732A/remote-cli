@@ -344,3 +344,72 @@ def test_singleton_and_bare_tty():
             os.close(master)
             os.close(slave)
             cli("daemon", "stop")
+
+
+async def test_copilot_activity(local, tmp_path, monkeypatch):
+    """Exercise the same dispatch as exec/run while watching through Textual."""
+    w, s = local
+    monkeypatch.setenv("REMOTE_CLI_DIR", str(tmp_path))
+    ssh = tmp_path / "ssh"
+    ssh.write_text('#!/bin/sh\nfor arg; do :; done\nexec /bin/sh -c "$arg"\n')
+    ssh.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    await w.dispatch(dict(op="add", target="vps", enabled=False, ssh="fixture"))
+    w.state["vps"] = "online"
+    del w.manager.sessions[s.session_id]
+    s.session_id = "vps/main"
+    w.manager.sessions[s.session_id] = s
+    app = Dashboard()
+
+    async def rpc(op, **kw):
+        return await w.dispatch(dict(op=op, **kw), "tui")
+
+    app.rpc = rpc
+
+    def read(selector):
+        return str(app.query_one(selector).content)
+
+    async with app.run_test(size=(114, 34)) as pilot:
+        await w.dispatch(dict(op="exec", target="vps", command="echo SHARED", label="agent"))
+        await pilot.pause(0.3)
+        assert "cli:agent" in read("#activity") and "echo SHARED" in read("#activity")
+        assert "SHARED" in read("#display")
+        assert "SHARED" in events(s, {})["text"]
+        await pilot.press("f2")
+        assert s.owner == app.token
+        gate = tmp_path / "done"
+        job = asyncio.create_task(
+            w.dispatch(
+                dict(
+                    op="run",
+                    target="vps",
+                    label="agent",
+                    command=f"echo ISOLATED; echo warning >&2; while [ ! -e {gate} ]; do sleep .05; done",
+                    timeout=6,
+                )
+            )
+        )
+        try:
+            await pilot.pause(0.4)
+            assert app.mode == "terminal" and s.owner == app.token
+            assert "1/1 running" in read("#list") and "cli:agent" in read("#list")
+            assert "ISOLATED" not in read("#display") and "ISOLATED" not in events(s, {})["text"]
+            await pilot.press("f6")
+            selected = app.job_id
+            assert selected and not job.done()
+            assert "STDOUT\nISOLATED" in read("#display") and "STDERR\nwarning" in read("#display")
+            newer = await w.dispatch(
+                dict(op="run", target="vps", command="TOKEN=never_show echo ok", background=True)
+            )
+            await pilot.pause(0.3)
+            assert app.job_id == selected and "never_show" not in read("#list")
+            await pilot.press("down")
+            assert app.job_id == newer["id"] and "[hidden]" in read("#display")
+            await pilot.press("f8")
+            assert app.target == "vps/main" and "SHARED" in read("#display")
+        finally:
+            gate.touch()
+            await job
+        w.hosts["vps"]["private"] = True
+        assert all("preview" not in j for j in await rpc("jobs"))
+        assert "preview" not in await rpc("job", id=selected)

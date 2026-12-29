@@ -4,7 +4,7 @@ import re
 import time
 import uuid
 
-from .registry import Registry, channel
+from .registry import Registry, channel, redact
 from .utils import get_cm_socket_path
 
 
@@ -51,12 +51,23 @@ class Workspace(Registry):
                     if s.owner == k:
                         self.release(s, "expired")
 
+    def job_summary(self, j, source):
+        result = {k: v for k, v in j.items() if k not in ("stdout", "stderr", "preview")}
+        if source == "tui" and not self.hosts.get(j["host"], {}).get("private", True):
+            result["preview"] = j.get("preview", "")
+        return result
+
     async def execute(self, s, cmd, timeout, actor):
         ref = uuid.uuid4().hex
         start = time.monotonic()
         self.record(s.session_id, "exec", "started", actor, cmd, ref)
         status = "unknown"
         code = None
+        activity = dict(
+            actor=actor, status="running", preview="" if s.private else redact(cmd)[:256]
+        )
+        if s.get_info().control == "free" and s.status == "active":
+            s.last_exec = activity
         try:
             result = await s.execute_command(cmd, timeout)
             code = result.exit_code
@@ -66,6 +77,7 @@ class Workspace(Registry):
             status = "rejected" if s.status == "active" else "disconnected"
             raise
         finally:
+            activity["status"] = status
             self.record(
                 s.session_id, "exec", status, actor, cmd, ref, code, time.monotonic() - start
             )
@@ -163,7 +175,7 @@ class Workspace(Registry):
                     if not agent or s.session_id.partition("/")[0] in visible
                 ]
             return [
-                {k: v for k, v in j.items() if k not in ("stdout", "stderr")}
+                self.job_summary(j, source)
                 for j, _ in self.jobs.values()
                 if not agent or j["host"] in visible
             ]
@@ -180,7 +192,15 @@ class Workspace(Registry):
                 if j["id"] not in self.jobs:
                     raise ValueError("Expired job")
                 self.permit(j["host"])
-            return j
+            if source == "tui" and op == "job":
+                # Bound each repaint independently of the CLI result retention limit.
+                tails = {k: j[k][-4096:] for k in ("stdout", "stderr")}
+                return dict(
+                    **self.job_summary(j, source),
+                    **tails,
+                    tail_only=any(len(j[k]) > 4096 for k in tails),
+                )
+            return {k: v for k, v in j.items() if k != "preview"}
         if agent:
             self.permit(h, op in ("run", "exec"))
         if op == "login":
@@ -234,12 +254,16 @@ class Workspace(Registry):
             j = dict(
                 id=ref,
                 host=h,
+                actor=actor,
+                started_at=time.time(),
                 status="running",
                 stdout="",
                 stderr="",
                 exit_code=None,
                 truncated=False,
             )
+            if not self.hosts[h]["private"]:
+                j["preview"] = redact(cmd)[:160]
             task = asyncio.create_task(
                 self.run_job(
                     j, cmd, d.get("timeout", 30), actor, self.socket_key(h), self.hosts[h]["ssh"]
@@ -253,7 +277,7 @@ class Workspace(Registry):
                 if ref not in self.jobs:
                     raise ValueError("Expired job")
                 self.permit(h)
-            return j
+            return {k: v for k, v in j.items() if k != "preview"}
         s = self.manager.get_session(sid)
         if not s:
             if op == "exec":
@@ -317,6 +341,7 @@ class Workspace(Registry):
             revision = [s.epoch, s.seq, s.rows, s.cols]
             return dict(
                 info=info,
+                activity=getattr(s, "last_exec", None),
                 mine=s.owner == key,
                 revision=revision,
                 screen=render(s.screen.screen) if d.get("revision") != revision else None,

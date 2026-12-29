@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import re
 import uuid
+from datetime import datetime
 
 from rich.style import Style
 from rich.text import Text
@@ -30,12 +32,32 @@ def paint(lines):
     return text
 
 
+def job_text(job):
+    """Render untrusted streams literally. Never feed these bytes to a PTY."""
+    title = Text(
+        f"{job['host']}  •  {job['status']}  •  {job.get('actor', 'unknown')}\n", style="bold cyan"
+    )
+    title.append(
+        f"{job['id']}   exit {job.get('exit_code') if job.get('exit_code') is not None else '—'}\n",
+        "dim",
+    )
+    title.append(job.get("preview") or "[private]", "bold")
+    if job.get("truncated") or job.get("tail_only"):
+        title.append("\nShowing output tails only", "yellow")
+    for stream, style in (("stdout", "bold green"), ("stderr", "bold yellow")):
+        title.append(f"\n\n{stream.upper()}\n", style)
+        value = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", job[stream].replace("\r", "\n"))
+        title.append(value or "—", "white")
+    return title
+
+
 class Dashboard(App):
     AUTO_FOCUS = None
     TITLE = "remote-cli  •  Workspaces"
     CSS = """
     #rail {width: 30; background: $panel; padding: 1;}
     #pane {border: round $accent; padding: 0 1;}
+    #activity {height: auto; max-height: 2; padding: 0 1; color: $accent;}
     #line {height: 1; background: $primary; padding: 0 1;}
     Input {display: none;}
     """
@@ -57,6 +79,7 @@ class Dashboard(App):
                 yield Static(id="list", markup=False)
             with VerticalScroll(id="pane"):
                 yield Static(id="display", markup=False)
+        yield Static(id="activity", markup=False)
         yield Static(id="line", markup=False)
         yield Input()
         yield Footer()
@@ -70,6 +93,9 @@ class Dashboard(App):
         self.rev = None
         self.filters = {}
         self.targets = []
+        self.job_ids = []
+        self.job_id = None
+        self.last_job_view = None
         self.detail = None
         await self.poll()
         self.set_interval(0.2, self.poll)
@@ -109,6 +135,10 @@ class Dashboard(App):
     async def draw_workspace(self):
         hosts = await self.rpc("hosts")
         sessions = await self.rpc("sessions")
+        jobs = list(reversed(await self.rpc("jobs")))
+        if not self.query("#list"):
+            return
+        self.job_ids = [j["id"] for j in jobs]
         self.targets = [s["session_id"] for s in sessions] + [
             h["host"]
             for h in hosts
@@ -118,14 +148,35 @@ class Dashboard(App):
             await self.leave()
             self.target = next(iter(self.targets), "")
         rail = Text("MACHINES\n", style="bold cyan")
+        rows = {}
+        current_host = self.target.partition("/")[0]
         for h in hosts:
+            rows[h["host"]] = rail.plain.count("\n")
             rail.append(
-                f"{'›' if h['host'] == self.target else ' '} {h['host']}  {h['state']}\n",
+                f"{'›' if h['host'] == current_host else ' '} {h['host']}  {h['state']}\n",
                 "green" if h["state"] == "online" else "yellow",
             )
+            recent = [j for j in jobs if j["host"] == h["host"]]
+            if recent:
+                running = [j for j in recent if j["status"] == "running"]
+                focus = (running or recent)[0]
+                summary = f" F6 {len(running)}/{len(recent)} running"
+                if not running:
+                    summary += f" • {focus['status']}"
+                rail.append(
+                    summary + "\n",
+                    "yellow" if running else "dim",
+                )
+                preview = Text(
+                    f" {focus.get('actor', 'cli')} $ {focus.get('preview') or '[private]'}"
+                )
+                preview.truncate(26, overflow="ellipsis")
+                rail.append_text(preview)
+                rail.append("\n")
         rail.append("\nSESSIONS\n", "bold cyan")
         for s in sessions:
             sid = s["session_id"]
+            rows[sid] = rail.plain.count("\n")
             rail.append(
                 f"{'›' if sid == self.target else ' '} {sid} {s['control'] if s['status'] == 'active' else 'exited'}\n",
                 "bold reverse" if sid == self.target else "white",
@@ -133,27 +184,53 @@ class Dashboard(App):
         rail.append("\nF5  Audit\nF6  Jobs\n↑↓  Switch\nPgUp/Dn  Scroll", "dim")
         self.query_one("#list", Static).update(rail)
         if self.target in self.targets:
-            index = self.targets.index(self.target)
-            row = (
-                len(hosts) + 3 + index
-                if index < len(sessions)
-                else 1 + next((i for i, h in enumerate(hosts) if h["host"] == self.target), 0)
-            )
+            row = rows[self.target]
             sidebar = self.query_one("#rail")
             if row < sidebar.scroll_y or row >= sidebar.scroll_y + sidebar.content_size.height:
                 sidebar.scroll_to(y=max(0, row - 3), animate=False)
         pane = self.query_one("#pane")
         line = self.query_one("#line", Static)
         display = self.query_one("#display", Static)
+        activity = self.query_one("#activity", Static)
         if self.mode != "terminal":
+            activity.update("")
+            if self.mode == "jobs":
+                line.update("F6 Jobs   ↑↓ select   PgUp/Dn scroll   F8 terminal")
+                if not jobs:
+                    self.job_id = None
+                    self.last_job_view = None
+                    display.update(
+                        "No isolated jobs yet. Shared exec appears in the terminal and F5 Audit."
+                    )
+                    return
+                if self.job_id is None:
+                    local = [j for j in jobs if j["host"] == current_host] or jobs
+                    self.job_id = next(
+                        (j["id"] for j in local if j["status"] == "running"), local[0]["id"]
+                    )
+                if self.job_id not in self.job_ids:
+                    display.update("Job expired. Press ↑ or ↓ to choose a retained job.")
+                    self.last_job_view = None
+                    return
+                index = self.job_ids.index(self.job_id)
+                job = await self.rpc("job", id=self.job_id)
+                if (index, len(jobs), job) != self.last_job_view:
+                    content = Text(f"ISOLATED JOB   {index + 1}/{len(jobs)}   ", "bold")
+                    if "started_at" in job:
+                        content.append(
+                            datetime.fromtimestamp(job["started_at"]).strftime("%H:%M:%S"), "dim"
+                        )
+                    content.append("\n")
+                    content.append_text(job_text(job))
+                    display.update(content)
+                    self.last_job_view = (index, len(jobs), dict(job))
+                return
             if self.mode == "history":
                 display.update((await self.rpc("logs", target=self.target))["text"])
             else:
                 data = await self.rpc(self.mode, **self.filters)
                 if self.detail is not None and data:
                     item = data[self.detail % len(data)]
-                    if self.mode == "jobs":
-                        item = await self.rpc("job", id=item["id"])
                     display.update(json.dumps(item, indent=2, ensure_ascii=False))
                 else:
                     display.update(
@@ -172,12 +249,19 @@ class Dashboard(App):
             display.update(
                 "Select a session or use F3 to create one.\n\nremote-cli host add vps --ssh my-vps"
             )
+            activity.update("")
             line.update("Observe  •  ↑↓ switch")
             return
         frame = await self.control(
             "frame",
             revision=self.rev,
             size=[max(1, pane.content_size.height - 1), max(1, pane.content_size.width - 1)],
+        )
+        shared = frame.get("activity")
+        activity.update(
+            f"exec • {shared['actor']} • {shared['status']}  $ {shared['preview'] or '[private]'}"
+            if shared
+            else ""
         )
         self.rev = frame["revision"]
         self.mine = frame["mine"]
@@ -245,6 +329,9 @@ class Dashboard(App):
     async def switch(self, mode):
         await self.leave()
         self.mode = mode
+        self.job_id = None
+        self.last_job_view = None
+        self.query_one("#pane").scroll_home(animate=False)
         self.detail = None
         self.filters = {}
         await self.poll()
@@ -308,7 +395,11 @@ class Dashboard(App):
                     self.notify(str(e))
         elif key in ("up", "down"):
             step = 1 if key == "down" else -1
-            if self.mode == "terminal" and self.target in self.targets:
+            if self.mode == "jobs" and self.job_ids:
+                i = self.job_ids.index(self.job_id) + step if self.job_id in self.job_ids else 0
+                self.job_id = self.job_ids[i % len(self.job_ids)]
+                self.query_one("#pane").scroll_home(animate=False)
+            elif self.mode == "terminal" and self.target in self.targets:
                 await self.leave()
                 self.target = self.targets[
                     (self.targets.index(self.target) + step) % len(self.targets)

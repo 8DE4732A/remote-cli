@@ -84,6 +84,14 @@ LogLevel VERBOSE
             cli("exec", "test", "export Z=123")
             assert cli("exec", "test", "echo $Z").strip() == "123"
             assert cli("exec", "test/logs", "echo isolated").strip() == "isolated"
+            cli("exec", "test/logs", "echo VISIBLE_CLI", "--label", "agent", "--json")
+            assert "VISIBLE_CLI" in cli("snapshot", "test/logs")
+            assert "VISIBLE_CLI" in json.loads(cli("logs", "test/logs", "--json"))["text"]
+            assert "PRIVATE_CHANNEL" in cli(
+                "run", "test", "echo PRIVATE_CHANNEL", "--label", "agent", "--json"
+            )
+            assert "PRIVATE_CHANNEL" not in cli("snapshot", "test")
+            assert "PRIVATE_CHANNEL" not in cli("logs", "test", "--json")
             job = json.loads(
                 cli("run", "test", "echo remote; echo warning >&2", "--json", "--background")
             )
