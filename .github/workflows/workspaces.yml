@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -36,6 +36,9 @@ jobs:
           remote-cli --help
           remote-cli host add demo --ssh local-test --no-enabled
           remote-cli host ls --json | grep disabled
+          remote-cli session create -d -- /bin/sh
+          SID=$(remote-cli ls --json | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["session_id"])')
+          remote-cli exec "$SID" "echo wheel-ok" | grep wheel-ok
           remote-cli daemon stop
       - uses: actions/upload-artifact@v4
         with:
