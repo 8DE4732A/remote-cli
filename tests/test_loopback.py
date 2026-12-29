@@ -15,7 +15,7 @@ import pytest
 
 @pytest.mark.skipif(os.getenv("RCLI_LOOPBACK") != "1", reason="explicit isolated Linux runner only")
 def test_loopback():
-    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
         root = Path(directory)
 
         def local(*cmd):
@@ -70,7 +70,7 @@ LogLevel VERBOSE
                 if json.loads(cli("host", "status", "test", "--json"))["state"] == "online":
                     return
                 time.sleep(0.2)
-            pytest.fail(cli("host", "ls"))
+            raise AssertionError(cli("host", "ls"))
 
         log = root / "sshd.log"
         server = subprocess.Popen(["/usr/sbin/sshd", "-D", "-f", root / "sshd_config", "-E", log])
