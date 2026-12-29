@@ -24,27 +24,27 @@ In a WSL checkout with uv, run from the repository root. Prefix each command wit
 uv run remote-cli host list --json
 uv run remote-cli host status vps --json
 uv run remote-cli session list --json
-uv run remote-cli run vps 'df -h' --json
+uv run remote-cli snapshot vps
+# Only after verifying online, active, free and an idle shell prompt
+uv run remote-cli exec vps 'df -h' --label agent --json
 ```
 
 Match aliases exactly. For session commands, `vps` means `vps/main` and `vps/logs` names a separate shell. If missing, clarify the target. Create a shell only when requested with `remote-cli session new vps/logs --json`. Wait for an online host. Recheck status if connecting or offline. Leave disabled hosts alone. On needs_auth, host-key errors or MFA, ask the owner to authenticate in their own terminal. Never type credentials, accept fingerprints, launch a fallback SSH connection or bypass a refusal.
 
 ## Choose execution mode
 
-For an independent check use the host alias. This opens a separate channel with its own shell state, stdout and stderr, without interactive input.
+**Default to shared `exec` for ordinary authorized commands.** Use the exact session the operator is watching. The command and combined PTY output appear live in that session and share its working directory and environment. Identify the target in your report.
+
+Before executing, check host status (online), session status (active), control (free) and the snapshot for a verified idle shell with an empty input line. If uncertain, stop and ask the owner. These examples assume the checks passed for the chosen session.
 
 ```sh
-remote-cli run vps 'df -h' --timeout 30 --label agent --json
-```
-
-Use shared exec only when the existing working directory or shell environment matters. Confirm the session is active and control is free. Its PTY combines output streams and exposes the command to observers.
-
-```sh
-remote-cli exec vps 'pwd' --json
+remote-cli exec vps 'df -h' --timeout 30 --label agent --json
 remote-cli exec vps/logs 'pwd' --timeout 15 --label agent --json
 ```
 
-If busy, controlled or unknown, leave input untouched. Ask the controller to verify a clean idle prompt and release control. Use an independent run only for a separately authorized check that does not depend on shared state. Never use send to force a command into a busy shell. Raw input and interrupts require the user's explicit request and a verified target prompt. After raw input the state may be unknown.
+If busy, controlled, unknown, authenticating or awaiting input, stop. Never force input with send, interrupt the operator or silently fall back to run, another session or a separate SSH connection. Ask the owner to confirm an idle prompt and release control. Recheck before proceeding. Never replay a command whose outcome is uncertain.
+
+Use `run` only for intentionally isolated, parallel or long-running background work. State that choice explicitly. It uses a separate channel on the host, even without --background. Its stdout and stderr appear in Jobs (F6) and CLI results, outside the shared terminal. Audit (F5) records metadata for both modes.
 
 ## Follow a job
 

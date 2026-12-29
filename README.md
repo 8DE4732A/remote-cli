@@ -48,10 +48,13 @@ remote-cli host add vps --ssh my-vps
 remote-cli host ls --json
 remote-cli host status vps
 remote-cli ls --json
-# Wait for online and free
-remote-cli run vps 'df -h' --json
-remote-cli exec vps 'pwd' --json
+remote-cli snapshot vps
+# Verify online, active, free and a clean idle shell before exec
+remote-cli exec vps 'df -h' --label agent --json
 remote-cli session new vps/logs
+# Repeat the session and prompt checks for vps/logs
+remote-cli ls --json
+remote-cli snapshot vps/logs
 remote-cli exec vps/logs 'pwd'
 remote-cli snapshot vps/logs
 remote-cli logs vps/logs --since 1700000000 --json
@@ -87,6 +90,20 @@ Example audit filter `{"host":"vps","actor":"cli","status":"failed","since":1700
 `logs --json` returns text, base64 bytes, cursor and rotated. Pass the exact cursor to `remote-cli logs vps/logs --cursor 'GENERATION:SEQUENCE' --json`. Preserve split UTF-8 using the bytes field. On rotation, fetch a new snapshot and continue from the returned cursor. The incremental window holds up to 512 chunks. Plain `logs -n 100` uses up to 5 MiB of memory per shell. All times in CLI filters are Unix seconds.
 
 ### Execution and jobs
+
+**Use shared `exec` by default for ordinary authorized commands.** To watch an agent from WSL, open `uv run remote-cli` in one terminal, select vps/main and stay in observe mode. In the same WSL distribution and checkout, have the agent use the local CLI.
+
+```sh
+uv run remote-cli host status vps --json
+uv run remote-cli session list --json
+uv run remote-cli snapshot vps
+# Only when online, active, free and visibly idle
+uv run remote-cli exec vps 'df -h' --label agent --json
+```
+
+The command and output appear in vps/main. To watch vps/logs, select it and use that exact target for snapshot and exec. Stop on authentication, a busy or controlled shell, an unknown state or an unclear prompt. Never force input, silently switch to run or replay uncertain work.
+
+Choose `run` explicitly for isolated, parallel or long background tasks. Even synchronous run uses an independent channel. If a command appears in F5 Audit but the terminal stays unchanged, check the event kind. For run, open F6 Jobs for stdout and stderr.
 
 ```sh
 remote-cli exec vps 'cd /tmp' --json
