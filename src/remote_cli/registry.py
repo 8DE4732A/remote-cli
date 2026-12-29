@@ -87,6 +87,8 @@ class Registry:
         self.hosts = {r[0]: json.loads(r[1]) for r in self.db.execute("select * from profiles")}
         self.state = {}
         self.tasks = {}
+        self.interactive = {}
+        self.pending = {}
         self.jobs = {}
         for h in self.hosts:
             self.schedule(h)
@@ -155,16 +157,25 @@ class Registry:
             profile["enabled"] = op in ("enable", "connect")
         if old.get("ssh") != profile["ssh"] and op == "edit":
             profile["access"] = "deny"
+            profile["names"] = ["main"]
         restart = op != "edit" or any(
             old.get(k) != profile[k] for k in ("ssh", "private", "enabled", "hooks", "tmux")
         )
+        if restart:
+            self.pending.pop(h, None)
+            self.state[h] = "offline"
         if restart and h in self.tasks:
             task = self.tasks.pop(h)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        if op == "remove" or profile["ssh"] != old.get("ssh"):
+            for ref, (j, _t) in list(self.jobs.items()):
+                if j["host"] == h:
+                    del self.jobs[ref]
         if op == "remove":
             self.db.execute("delete from profiles where host=?", (h,))
             self.hosts.pop(h)
+            self.state.pop(h, None)
             return dict(removed=h)
         self.hosts[h] = profile
         self.save(h)
@@ -180,6 +191,56 @@ class Registry:
     def transition(self, h, state):
         self.state[h] = state
         self.record(h, "connection", state)
+
+    def socket_key(self, h):
+        return self.interactive.get(h, h)
+
+    async def login(self, h, key=None):
+        if h not in self.hosts or self.hosts[h]["enabled"]:
+            raise ValueError("Disconnect the configured host before interactive login")
+        if not key:
+            key = "login_" + uuid.uuid4().hex[:16]
+            self.pending[h] = key
+            self.record(h, "auth", "started", "human", ref=key)
+            return {"key": key, "ssh": self.hosts[h]["ssh"]}
+        if self.pending.pop(h, None) != key or not await self.check(h, key):
+            self.record(h, "auth", "failed", "human", ref=key)
+            raise ValueError("Could not verify interactive SSH connection")
+        self.record(h, "auth", "completed", "human", ref=key)
+        self.hosts[h]["enabled"] = True
+        self.save(h)
+        self.interactive[h] = key
+        self.tasks[h] = asyncio.create_task(self.monitor(h, key))
+        self.transition(h, "online")
+        return self.describe(h)
+
+    async def monitor(self, h, key):
+        try:
+            for name in self.hosts[h]["names"]:
+                self.spawn(h, name)
+            while await self.check(h, key):
+                await asyncio.sleep(3)
+        finally:
+            self.interactive.pop(h, None)
+            self.transition(h, "offline")
+            for sid in list(self.manager.sessions):
+                if sid.startswith(h + "/"):
+                    self.manager.close_session(sid)
+            try:
+                p = await asyncio.create_subprocess_exec(
+                    "ssh",
+                    *channel(get_cm_socket_path(key)),
+                    "-O",
+                    "exit",
+                    self.hosts[h]["ssh"],
+                    stdin=-3,
+                    stdout=-3,
+                    stderr=-3,
+                )
+                await asyncio.wait_for(p.wait(), 3)
+            except (OSError, TimeoutError):
+                pass
+        await self.supervise(h)
 
     async def supervise(self, h):
         delay = 1
@@ -238,10 +299,10 @@ class Registry:
             await asyncio.sleep(delay)
             delay = min(60, delay * 2)
 
-    async def check(self, h):
+    async def check(self, h, key=None):
         p = await asyncio.create_subprocess_exec(
             "ssh",
-            *channel(get_cm_socket_path(h)),
+            *channel(get_cm_socket_path(key or h)),
             "-O",
             "check",
             self.hosts[h]["ssh"],
@@ -268,7 +329,11 @@ class Registry:
         remote = f"printf 'RCLI_{token}\\n'; exec env HISTFILE=/dev/null bash --noprofile --norc -i"
         if p["tmux"]:
             remote = f"exec tmux new-session -A -s rcli_{h}_{name}"
-        s = Session(sid, sid, ["ssh", *channel(get_cm_socket_path(h)), "-tt", p["ssh"], remote])
+        s = Session(
+            sid,
+            sid,
+            ["ssh", *channel(get_cm_socket_path(self.socket_key(h))), "-tt", p["ssh"], remote],
+        )
         s.private = p["private"]
         pending = b""
 

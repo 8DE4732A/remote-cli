@@ -31,7 +31,7 @@ class DaemonServer:
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         try:
-            line = await reader.readline()
+            line = await asyncio.wait_for(reader.readline(), 10)
             if not line:
                 return
 
@@ -47,7 +47,7 @@ class DaemonServer:
             response = await self._dispatch_request(req)
             resp_bytes = (response.model_dump_json() + "\n").encode("utf-8")
             writer.write(resp_bytes)
-            await writer.drain()
+            await asyncio.wait_for(writer.drain(), 5)
         except Exception as e:
             logger.debug("Rejected request: %s", type(e).__name__)
             err_resp = Response(
@@ -58,13 +58,13 @@ class DaemonServer:
             )
             try:
                 writer.write((err_resp.model_dump_json() + "\n").encode("utf-8"))
-                await writer.drain()
+                await asyncio.wait_for(writer.drain(), 5)
             except Exception:
                 pass
         finally:
             try:
                 writer.close()
-                await writer.wait_closed()
+                await asyncio.wait_for(writer.wait_closed(), 3)
             except Exception:
                 pass
 
@@ -78,7 +78,7 @@ class DaemonServer:
                 error=f"Session {req.session_id} not found or not active",
             )
             writer.write((resp.model_dump_json() + "\n").encode("utf-8"))
-            await writer.drain()
+            await asyncio.wait_for(writer.drain(), 5)
             return
 
         # Send OK acknowledgment

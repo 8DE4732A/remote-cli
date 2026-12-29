@@ -159,7 +159,8 @@ class Session:
         import time
 
         self.seq += 1
-        self.events.append((self.seq, time.time(), data))
+        if not self.private:
+            self.events.append((self.seq, time.time(), data))
         if not self.private:
             self.buffer.append(data)
         if self.hook:
@@ -243,6 +244,8 @@ class Session:
 
     def attach_client(self, writer: asyncio.StreamWriter) -> None:
         """Registers a client stream for live output broadcast."""
+        if len(self.attached_writers) >= 32:
+            raise RuntimeError("Too many attachments")
         self.attached_writers.add(writer)
 
     def detach_client(self, writer: asyncio.StreamWriter) -> None:
@@ -296,6 +299,8 @@ class Session:
         if hasattr(self, "_proc") and self._proc:
             try:
                 self._proc.terminate()
+                if self._proc.poll() is None:
+                    self._proc.kill()
             except Exception:
                 pass
         self._on_process_exit()
@@ -304,7 +309,11 @@ class Session:
         return SessionInfo(
             session_id=self.session_id,
             name=self.name,
-            command=self.command
+            command=[
+                v
+                for v in self.command
+                if v == "ssh" or v == "ControlMaster=auto" or v.startswith("ControlPath=")
+            ]
             if self.command[0] == "ssh" and self.session_id.startswith("s_")
             else self.command[:1],
             created_at=self.created_at,

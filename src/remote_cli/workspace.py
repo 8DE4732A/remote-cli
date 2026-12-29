@@ -25,6 +25,11 @@ class Workspace(Registry):
         s.owner = None
         if confirmed and (
             s.ready
+            or (
+                s.session_id.startswith("s_")
+                and s.command[0] == "ssh"
+                and get_cm_socket_path(s.session_id).is_socket()
+            )
             or s.command[0] != "ssh"
             or self.hosts.get(s.session_id.partition("/")[0], {}).get("tmux")
         ):
@@ -81,7 +86,7 @@ class Workspace(Registry):
             async with asyncio.timeout(timeout):
                 proc = await asyncio.create_subprocess_exec(
                     "ssh",
-                    *channel(get_cm_socket_path(h)),
+                    *channel(get_cm_socket_path(self.socket_key(h))),
                     "-T",
                     self.hosts[h]["ssh"],
                     cmd,
@@ -165,10 +170,15 @@ class Workspace(Registry):
             if op != "job":
                 await asyncio.shield(t)
             if agent:
+                if j["id"] not in self.jobs:
+                    raise ValueError("Expired job")
                 self.permit(j["host"])
             return j
         if agent:
             self.permit(h, op in ("run", "exec"))
+        if op == "login":
+            async with self.lock:
+                return await self.login(h, d.get("key"))
         if op == "status":
             return self.describe(h)
         if op == "audit":
@@ -228,7 +238,7 @@ class Workspace(Registry):
         if op == "transfer":
             self.record(sid, "transfer", "requested", actor)
             if s.command[0] == "ssh":
-                key = h if "/" in sid else sid
+                key = self.socket_key(h) if "/" in sid else sid
                 if not get_cm_socket_path(key).is_socket():
                     raise RuntimeError("No SSH master")
                 return dict(

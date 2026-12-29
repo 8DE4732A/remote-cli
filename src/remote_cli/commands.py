@@ -189,3 +189,34 @@ def register(app, session, daemon):
 
         ensure_daemon_running()
         serve()
+
+
+@machine.command("login")
+def login(host: str):
+    """Authenticate in the foreground using OpenSSH, on a disconnected host."""
+    import subprocess
+
+    from .registry import channel, master
+    from .utils import get_cm_socket_path
+
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise typer.BadParameter("A human terminal is required")
+    ensure_daemon_running()
+    client = Client()
+    try:
+        info = client.work("login", target=host)
+        key = info["key"]
+        args = master(key, info["ssh"])
+        args[1] = "-MNf"
+        args[args.index("BatchMode=yes")] = "BatchMode=no"
+        args[args.index("StrictHostKeyChecking=yes")] = "StrictHostKeyChecking=ask"
+        if subprocess.run(args).returncode:
+            client.work("login", target=host, key=key)
+            raise typer.Exit(1)
+        try:
+            print(json.dumps(client.work("login", target=host, key=key)))
+        except RuntimeError:
+            subprocess.run(["ssh", *channel(get_cm_socket_path(key)), "-O", "exit", info["ssh"]])
+            raise
+    except RuntimeError as e:
+        raise typer.BadParameter(str(e)) from None

@@ -31,6 +31,7 @@ def paint(lines):
 
 
 class Dashboard(App):
+    AUTO_FOCUS = None
     TITLE = "remote-cli  •  Workspaces"
     CSS = """
     #rail {width: 30; background: $panel; padding: 1;}
