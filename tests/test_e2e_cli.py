@@ -77,6 +77,12 @@ def test_cli_end_to_end():
     res_send = run_cli("send", session_id, "echo 'KEYSTROKE'")
     assert res_send.returncode == 0
 
+    blocked = run_cli("exec", session_id, "echo MUST_NOT_RUN", "--json")
+    assert blocked.returncode == 1
+    message = json.loads(blocked.stdout)["error"]
+    assert "control=unknown" in message and "Shift+F2" in message
+    assert "MUST_NOT_RUN" not in run_cli("logs", session_id).stdout
+
     # 8. Close session
     res_close = run_cli("session", "close", session_id)
     assert res_close.returncode == 0

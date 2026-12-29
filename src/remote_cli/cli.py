@@ -230,6 +230,9 @@ def exec_command(
             print(res.output)
         if res.timed_out:
             err_console.print(f"[bold red]Command timed out after {timeout}s[/bold red]")
+            err_console.print(
+                f"Outcome unknown. In the TUI select {res.session_id}, press F2, verify an idle shell prompt and empty line, then press Shift+F2. Do not replay the command."
+            )
             raise typer.Exit(124)
         if res.exit_code is not None and res.exit_code != 0:
             raise typer.Exit(res.exit_code)

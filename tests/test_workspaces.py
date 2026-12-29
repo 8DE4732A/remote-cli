@@ -413,3 +413,34 @@ async def test_copilot_activity(local, tmp_path, monkeypatch):
         w.hosts["vps"]["private"] = True
         assert all("preview" not in j for j in await rpc("jobs"))
         assert "preview" not in await rpc("job", id=selected)
+
+
+async def test_timeout_requires_human_confirmed_release(local):
+    w, s = local
+    result = await w.execute(s, "sleep 0.2; echo LATE", 0.05, "cli:agent")
+    assert result["timed_out"]
+    await asyncio.sleep(0.4)
+    assert s.get_info().control == "unknown"
+    with pytest.raises(RuntimeError, match="Shift\\+F2"):
+        await w.execute(s, "echo BLOCKED", 1, "cli:agent")
+    assert "BLOCKED" not in events(s, {})["text"]
+    app = Dashboard()
+
+    async def rpc(op, **kw):
+        return await w.dispatch(dict(op=op, **kw), "tui")
+
+    app.rpc = rpc
+    async with app.run_test(size=(110, 32)) as pilot:
+        await pilot.press("f2")
+        assert s.owner == app.token
+        for source in ("cli", "mcp"):
+            with pytest.raises(ValueError):
+                await w.dispatch(
+                    dict(op="release", target=s.session_id, key=app.token, confirmed=True), source
+                )
+        assert s.owner == app.token and s.unknown
+        await pilot.press("f2")
+        assert s.get_info().control == "unknown"
+        await pilot.press("f2", "shift+f2")
+        assert s.get_info().control == "free"
+        assert (await w.execute(s, "echo RECOVERED", 2, "cli:agent"))["output"] == "RECOVERED"

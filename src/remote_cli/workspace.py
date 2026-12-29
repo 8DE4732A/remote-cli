@@ -308,6 +308,8 @@ class Workspace(Registry):
             if s.command[0] in ("/bin/sh", "/bin/bash", "/bin/zsh"):
                 return dict(local=True)
             raise ValueError("Unsupported transport")
+        if source != "tui":
+            raise ValueError("Interactive control requires the human TUI")
         key = d["key"]
         if not re.fullmatch("[a-f0-9]{32}", key):
             raise ValueError("Invalid observer")
@@ -326,7 +328,7 @@ class Workspace(Registry):
         if op == "take":
             self.claim(s, key, actor)
         if op == "release" and s.owner == key:
-            self.release(s, actor, d.get("confirmed"))
+            self.release(s, actor, d.get("confirmed") is True)
         if op == "input":
             if key != s.owner:
                 raise RuntimeError("Take control first")

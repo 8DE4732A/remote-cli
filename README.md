@@ -124,6 +124,18 @@ Shared exec preserves shell state, mixes PTY stdout and stderr, requires an idle
 
 Run opens an independent SSH channel without a PTY or stdin. It captures stdout and stderr separately and works during interactive control. Each stream and shared capture keeps a tail of 131072 characters. Inspect truncated and status. Exit 255 may be a transport failure. Background job IDs belong to the daemon, which holds up to 64 jobs, evicting finished jobs first. Cancellation or timeout closes the local channel. Remote processes may continue. Check remote state before retrying. The server's MaxSessions may limit channels before the local caps of 64 hosts and 16 named sessions per host.
 
+### Recover a session marked unknown
+
+An interrupted or timed-out command may still be running. Even a late completion marker cannot confirm that the shell is ready for more input. You can recover the original session without another successful exec or a replacement shell.
+
+1. In the TUI select the affected session, for example `macmini/main`.
+2. Press **F2** to take control.
+3. Verify a normal idle shell prompt with an empty input line. If a program, password prompt or unfinished command is visible, or you are unsure, leave it unknown.
+4. Only after verifying idle, press **Shift+F2** to confirm and release. Plain F2 releases without confirmation.
+5. Check `remote-cli session list --json` for `control=free` and inspect the earlier command's effects. Never automatically retry uncertain work.
+
+This is a human decision. The CLI and MCP tools do not offer an idle override. A process with unrestricted access to the owner's local socket can impersonate a client, so these controls are for coordination within a trusted account.
+
 ### Remote persistence
 
 Use `remote-cli host add gateway --ssh gateway --tmux` or `host edit gateway --tmux` only when tmux is installed on the destination. This runs tmux new-session -A with a deterministic name such as rcli_7_gateway_main. The tmux server can retain programs across network or daemon loss. Reattachment may resume an editor or prompt. Confirm an idle shell manually before shared exec. Closing a local session forgets its name and detaches the remote client. Recreate the same name to reconnect. Remote logout policies, reboot, tmux exit or server cleanup can destroy state. No software is installed remotely.

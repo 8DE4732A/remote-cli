@@ -256,8 +256,20 @@ class Session:
 
     async def execute_command(self, command: str, timeout: float = 30.0) -> ExecResult:
         """Executes a command and waits for completion sentinel."""
-        if self.owner or self.unknown or self.active_watcher:
-            raise RuntimeError("busy, controlled or unknown shell state; use run")
+        if self.active_watcher:
+            raise RuntimeError(
+                f"{self.session_id} is busy. Wait for the current command and check its result."
+            )
+        if self.owner:
+            raise RuntimeError(
+                f"{self.session_id} is controlled. Ask the operator to release input when safe."
+            )
+        if self.unknown:
+            raise RuntimeError(
+                f"{self.session_id} control=unknown. Human recovery only: select this session in the TUI, "
+                "press F2 to take control, verify an idle shell prompt with an empty input line, "
+                "then press Shift+F2 to confirm and release. If unsure, leave it unknown. Do not replay uncertain commands."
+            )
         async with self.exec_lock:
             if self.master_fd is None or self.status != "active":
                 raise RuntimeError(f"Session {self.session_id} is not active")

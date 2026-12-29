@@ -46,6 +46,12 @@ If busy, controlled, unknown, authenticating or awaiting input, stop. Never forc
 
 Use `run` only for intentionally isolated, parallel or long-running background work. State that choice explicitly. It uses a separate channel on the host, even without --background. Its stdout and stderr appear in Jobs (F6) and CLI results, outside the shared terminal. Audit (F5) records metadata for both modes.
 
+### Human recovery for control=unknown
+
+A timeout or interruption can leave the shell state unknown even after output stops. No successful exec is required to recover. Tell the human to select the affected session (for example `macmini/main`) in the TUI, press **F2** to take control, and verify that the shell is idle at a normal prompt with an empty input line. Only then press **Shift+F2** to confirm and release. If uncertain, leave it unknown. F2 alone does not confirm idle.
+
+Never simulate these keys or assert idle for the operator. Do not create a replacement session as a workaround. Recheck control=free and verify the previous command's effects before any further authorized action.
+
 ## Follow a job
 
 ```sh
