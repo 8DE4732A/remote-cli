@@ -1,6 +1,6 @@
 # remote-cli
 
-One local daemon manages OpenSSH connections and PTY shells for a terminal dashboard, a CLI and a stdio MCP server. Hosts have stable aliases. Each configured host defaults to a shell named `main`. A human can observe an agent's shared command, take input control or open an independent session.
+Use `remote-cli` directly in your local terminal. The [remote-cli Skill](skills/remote-cli/SKILL.md) teaches an agent to use the same commands, stable host aliases and named sessions. The local daemon manages OpenSSH connections and PTY shells through a private Unix socket. No MCP registration, remote agent or exposed network port is needed.
 
 ## Install this development branch
 
@@ -17,6 +17,18 @@ remote-cli --help
 Alternatively, unzip the corresponding GitHub Actions artifact and run `uv tool install ./remote_cli-*.whl` in a directory containing one wheel. Git tags determine package versions. These development builds cover the 0.2–0.4 feature plan without cutting a release.
 
 Before upgrading, finish running work and stop the **old** daemon with the old executable. Review the owner and contents of ~/.remote-cli before running `chmod 700 ~/.remote-cli` if the old directory was public. Start the new daemon and register hosts. Old random IDs cannot be recovered after shutdown. Keep the previous wheel and a private backup of workspace.db taken while stopped if rollback matters. No SSH files are migrated or rewritten by the registry.
+
+## Local CLI and Skill
+
+From a checkout in WSL, use Linux Python, uv and OpenSSH in the same distribution as your agent. Run these commands from the repository root. You can skip virtual environment activation when using uv.
+
+```sh
+uv run remote-cli --help
+uv run remote-cli host ls --json
+uv run remote-cli session list --json
+```
+
+With the installed executable, use `remote-cli host ls --json`. Discovery starts the daemon on demand and can reconnect enabled hosts. To use the Skill, point your local agent at [skills/remote-cli/SKILL.md](skills/remote-cli/SKILL.md) and give it access to the same CLI, OS account and REMOTE_CLI_DIR. This carries owner authority. Only authorize the specific hosts and operations you intend. Leave host permissions unchanged for CLI use.
 
 ## First session
 
@@ -37,7 +49,8 @@ remote-cli host ls --json
 remote-cli host status vps
 remote-cli ls --json
 # Wait for online and free
-remote-cli exec vps 'df -h'
+remote-cli run vps 'df -h' --json
+remote-cli exec vps 'pwd' --json
 remote-cli session new vps/logs
 remote-cli exec vps/logs 'pwd'
 remote-cli snapshot vps/logs
@@ -125,7 +138,9 @@ SQLite tracks event time, source, host, session, command or job reference, redac
 
 Human input normally produces only control metadata. For optional shell reporting enable `host edit vps --hooks`, then manually source the reviewed integrations/bash.sh or integrations/zsh.sh from a location you control inside the destination shell. No script is installed automatically. Bash requires interactive command history. Zsh uses preexec/precmd. The hooks send submitted commands and exit codes in base64 OSC records, which can be visible to observers. They can miss suppressed history, interrupted shells and commands without a following prompt. Shell records are untrusted and can be spoofed. Disable with --no-hooks. Never source during authentication.
 
-## Agent setup
+## Optional compatibility with stdio MCP
+
+Skip this section for direct CLI and Skill use. This adapter is available for clients that specifically require MCP. It runs locally over stdio.
 
 Install the wheel as above. Use the absolute result of `command -v remote-cli` in your client's stdio configuration. Keep the same OS account and environment as the owner daemon. With a compatible Codex or Claude Code CLI use one of
 
@@ -151,8 +166,6 @@ Send these lines to `remote-cli mcp` for a protocol smoke test. In an interactiv
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hosts","arguments":{}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run","arguments":{"target":"vps","command":"df -h"}}}
 ```
-
-See [agent instructions](skills/remote-cli/SKILL.md) for additional tool examples.
 
 ## Optional login service
 
